@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>超音波 2音源プローブ（横置き・ステレオ）</title>
+<style>
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 12px; color: #111; background: #fafafa; }
+  h1 { font-size: 18px; margin: 4px 0 8px; }
+  h2 { font-size: 14px; margin: 14px 0 6px; }
+  .notes { background: #fff3cd; border: 1px solid #e0c96a; border-radius: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.5; }
+  button { font-size: 15px; padding: 10px 14px; margin: 4px 4px 4px 0; border-radius: 8px; border: 1px solid #888; background: #fff; }
+  button:disabled { opacity: 0.4; }
+  button.primary { background: #0a6cff; color: #fff; border-color: #0a6cff; }
+  button.phase { display: block; width: 100%; text-align: left; margin: 6px 0; }
+  button.phase.active { background: #ffe08a; }
+  button.src.active, button.spk.active { background: #0a6cff; color: #fff; border-color: #0a6cff; }
+  #status { font-size: 14px; margin: 8px 0; font-weight: bold; }
+  .readout { font-size: 13px; line-height: 1.6; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 8px 10px; }
+  .readout b { display: inline-block; min-width: 5.5em; }
+  canvas { width: 100%; background: #111; border-radius: 6px; }
+  #profileCanvas { height: 150px; }
+  table { border-collapse: collapse; font-size: 12px; width: 100%; background: #fff; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; text-align: right; }
+  th { background: #eee; }
+  td:first-child, th:first-child { text-align: left; }
+  pre { font-size: 10px; white-space: pre-wrap; word-break: break-all; background: #f0f0f0; padding: 8px; border-radius: 6px; max-height: 220px; overflow: auto; }
+  .small { font-size: 12px; color: #555; }
+</style>
+</head>
+<body>
+<h1>超音波 2音源プローブ（横置き）</h1>
+<div class="notes">
+  ・スマホは<b>横向き</b>にして、画面を上にして机にベタ置きしてください（長い辺が自分の方を向く向き）<br>
+  ・手は、スマホの手前（長い辺の前方、約10cm）の机の上で動かしてください<br>
+  ・イヤホンを外してスピーカーで使ってください。高い音がかすかに聞こえる場合があります<br>
+  ・開始したら、背景取得が終わるまで手をスマホから離してください<br>
+  ・音源（左ch／右ch）を切り替えると、その音源の背景を取り直します<br>
+  ・<b>覆いテスト</b>：片方の音源を鳴らしているときに、スピーカーを指で覆ってみてください。下辺のスピーカーと画面上部の受話口スピーカーのうち、覆うと「受信レベル」が下がる方が、その音源の正体です。分かったら下のボタンで記録してください（分からなければ「不明」のままで大丈夫です）
+</div>
+
+<p><button id="startBtn" class="primary">開始（マイク許可）</button>
+<button id="bgBtn" disabled>背景を取り直す</button></p>
+<div id="status">未開始</div>
+
+<h2>音源の選択（鳴らすスピーカー）</h2>
+<p><button id="srcL" class="src active" disabled>左ch だけ鳴らす</button>
+<button id="srcR" class="src" disabled>右ch だけ鳴らす</button>
+<span id="srcState" class="small">未開始</span></p>
+<p class="small">音源の正体メモ（覆いテストの結果）：
+左ch <button class="spk" data-ch="L" data-id="bottom">下辺スピーカー</button><button class="spk" data-ch="L" data-id="earpiece">受話口</button><button class="spk" data-ch="L" data-id="unknown">不明</button>　
+右ch <button class="spk" data-ch="R" data-id="bottom">下辺スピーカー</button><button class="spk" data-ch="R" data-id="earpiece">受話口</button><button class="spk" data-ch="R" data-id="unknown">不明</button></p>
+
+<h2>チャンネル読み出し</h2>
+<div class="readout">
+  <div><b>受信</b> チャンネル数: <span id="roChCount">-</span>（2ならマイクが2つ取れている可能性）</div>
+  <div><b>受信レベル</b> ch0 最大振幅: <span id="roMax0">-</span> ／ ch1 最大振幅: <span id="roMax1">-</span></div>
+  <div><b>超音波</b> ch0 エネルギー: <span id="roE0">-</span> ／ ch1 エネルギー: <span id="roE1">-</span></div>
+  <div><b>環境</b> サンプルレート: <span id="roFs">-</span> Hz ／ 適用された音声制約: <span id="roConstraints">-</span></div>
+</div>
+
+<h2>超音波エコー変化分プロファイル（緑=ch0、橙=ch1／横軸＝距離の目安 cm）</h2>
+<canvas id="profileCanvas" width="680" height="300"></canvas>
+
+<h2>フェーズ計測（各5秒・今の音源で測ります）</h2>
+<button class="phase" data-phase="still" disabled>1. 静止（手を離す）</button>
+<button class="phase" data-phase="left" disabled>2. 左（自分の左手側＝スマホの片端の手前に手をかざす）</button>
+<button class="phase" data-phase="center" disabled>3. 中央（スマホ中央の手前に手をかざす）</button>
+<button class="phase" data-phase="right" disabled>4. 右（自分の右手側＝スマホのもう一端の手前に手をかざす）</button>
+
+<h2>フェーズ別集計（超音波エネルギー平均）</h2>
+<table>
+  <tr><th>音源</th><th>フェーズ</th><th>ch0</th><th>ch1</th></tr>
+  <tr data-row="L-still"><td>左ch</td><td>静止</td><td>-</td><td>-</td></tr>
+  <tr data-row="L-left"><td>左ch</td><td>左</td><td>-</td><td>-</td></tr>
+  <tr data-row="L-center"><td>左ch</td><td>中央</td><td>-</td><td>-</td></tr>
+  <tr data-row="L-right"><td>左ch</td><td>右</td><td>-</td><td>-</td></tr>
+  <tr data-row="R-still"><td>右ch</td><td>静止</td><td>-</td><td>-</td></tr>
+  <tr data-row="R-left"><td>右ch</td><td>左</td><td>-</td><td>-</td></tr>
+  <tr data-row="R-center"><td>右ch</td><td>中央</td><td>-</td><td>-</td></tr>
+  <tr data-row="R-right"><td>右ch</td><td>右</td><td>-</td><td>-</td></tr>
+</table>
+
+<p><button id="copyBtn" disabled>結果JSONをコピー</button></p>
+<pre id="jsonOut">{}</pre>
+<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）です。このプローブは、ステレオの左右チャンネルを別々に鳴らし分けることで iPhone の2つのスピーカー（下辺と受話口）を別音源として使えるか、受信が2チャンネル取れるか、そして音源ごとに手の左右でエコープロファイルが分かれるか（＝横方向の情報が増えるか）を検証します。音源を切り替えると背景は音源ごとに取り直します。</p>
+
+<script>
+'use strict';
+/* ============================================================
+   Pure DSP (browser-independent, Node-testable)
+   ============================================================ */
+var SPEED_OF_SOUND_CM = 34300; // cm/s
+
+function makeChirpPair(fs, f0, f1, durSec) {
+  var n = Math.round(fs * durSec);
+  var I = new Float32Array(n), Q = new Float32Array(n);
+  var T = n / fs, i, t, phase;
+  for (i = 0; i < n; i++) {
+    t = i / fs;
+    phase = 2 * Math.PI * (f0 * t + (f1 - f0) * t * t / (2 * T));
+    I[i] = Math.sin(phase);
+    Q[i] = Math.cos(phase);
+  }
+  var fade = Math.max(1, Math.round(fs * 0.001));
+  for (i = 0; i < fade; i++) {
+    var w = 0.5 - 0.5 * Math.cos(Math.PI * i / fade);
+    I[i] *= w; Q[i] *= w; I[n - 1 - i] *= w; Q[n - 1 - i] *= w;
+  }
+  var e = 0; for (i = 0; i < n; i++) e += I[i] * I[i];
+  return { i: I, q: Q, energy: e };
+}
+
+function correlateProfile(rx, rxStart, tplI, tplQ, lagStart, lagCount, stride) {
+  stride = stride || 1;
+  var n = tplI.length, out = new Float32Array(lagCount), l, i, e = 0;
+  for (i = 0; i < n; i++) e += tplI[i] * tplI[i];
+  var norm = 1 / (e || 1);
+  for (l = 0; l < lagCount; l++) {
+    var off = rxStart + lagStart + l * stride, si = 0, sq = 0;
+    for (i = 0; i < n; i++) {
+      var s = rx[off + i];
+      si += s * tplI[i]; sq += s * tplQ[i];
+    }
+    out[l] = Math.sqrt(si * si + sq * sq) * norm;
+  }
+  return out;
+}
+
+function findAnchor(rx, rxStart, tplI, tplQ, periodSamples) {
+  var step = 4;
+  var coarseN = Math.floor(periodSamples / step);
+  var coarse = correlateProfile(rx, rxStart, tplI, tplQ, 0, coarseN, step);
+  var bi = 0, i;
+  for (i = 1; i < coarse.length; i++) if (coarse[i] > coarse[bi]) bi = i;
+  var c = bi * step;
+  var from = Math.max(0, c - step), to = Math.min(periodSamples - 1, c + step);
+  var fine = correlateProfile(rx, rxStart, tplI, tplQ, from, to - from + 1, 1);
+  var fi = 0;
+  for (i = 1; i < fine.length; i++) if (fine[i] > fine[fi]) fi = i;
+  return from + fi;
+}
+
+function profileDeltaAbs(cur, bg) {
+  var out = new Float32Array(cur.length);
+  for (var i = 0; i < cur.length; i++) out[i] = Math.abs(cur[i] - bg[i]);
+  return out;
+}
+function sumAbs(arr) { var s = 0; for (var i = 0; i < arr.length; i++) s += Math.abs(arr[i]); return s; }
+
+/* Downsample a profile to at most maxBins values by block-averaging. */
+function downsampleProfile(profile, maxBins) {
+  var len = profile.length;
+  if (len <= maxBins) {
+    var copy = new Float32Array(len);
+    for (var i = 0; i < len; i++) copy[i] = profile[i];
+    return { values: copy, step: 1 };
+  }
+  var step = Math.ceil(len / maxBins);
+  var n = Math.ceil(len / step);
+  var out = new Float32Array(n);
+  for (var k = 0; k < n; k++) {
+    var from = k * step, to = Math.min(len, from + step), s = 0;
+    for (var j = from; j < to; j++) s += profile[j];
+    out[k] = s / (to - from);
+  }
+  return { values: out, step: step };
+}
+
+/* Per-phase aggregation of the background-subtracted echo profile. */
+function PhaseStats() { this.reset(); }
+PhaseStats.prototype.reset = function () {
+  this.uSum = 0; this.uMax = 0; this.uN = 0;
+  this.profSum = null; this.profN = 0;
+};
+PhaseStats.prototype.addUltra = function (e) { this.uSum += e; if (e > this.uMax) this.uMax = e; this.uN++; };
+PhaseStats.prototype.addProfile = function (delta) {
+  if (!this.profSum) this.profSum = new Float32Array(delta.length);
+  for (var i = 0; i < delta.length; i++) this.profSum[i] += delta[i];
+  this.profN++;
+};
+PhaseStats.prototype.meanProfile = function () {
+  if (!this.profSum || !this.profN) return null;
+  var out = new Float32Array(this.profSum.length);
+  for (var i = 0; i < out.length; i++) out[i] = this.profSum[i] / this.profN;
+  return out;
+};
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    makeChirpPair: makeChirpPair,
+    correlateProfile: correlateProfile,
+    findAnchor: findAnchor,
+    profileDeltaAbs: profileDeltaAbs,
+    sumAbs: sumAbs,
+    downsampleProfile: downsampleProfile,
+    PhaseStats: PhaseStats
+  };
+}
+</script>
+<script>
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var startBtn = $('startBtn'), bgBtn = $('bgBtn'), copyBtn = $('copyBtn'), statusEl = $('status');
+
+  var CHIRP_MS = 50, PERIOD_MS = 100, TX_GAIN = 0.9;
+  var MIN_BIN = 10, PROFILE_BINS = 290; // ~3.6cm .. ~107cm at 48kHz
+  var PHASE_MS = 5000;
+  var PHASES = ['still', 'left', 'center', 'right'];
+  var PHASE_LABELS = { still: '静止', left: '左', center: '中央', right: '右' };
+
+  function newSourceData() { return { bg: [null, null], noiseFloor: [null, null], results: {} }; }
+
+  var S = {
+    running: false, fs: 48000,
+    f0: 18000, f1: 22000,
+    chirp: null, chirpN: 0, periodN: 0, segLen: 0,
+    ctx: null, micStream: null, procNode: null, trackSettings: null, requestedConstraints: null,
+    rings: [null, null], ringLen: 0, writeAbs: 0, chanCount: 1,
+    anchors: [null, null], anchorCheck: [0, 0],
+    gainL: null, gainR: null, src: 'L',
+    sources: { L: newSourceData(), R: newSourceData() },
+    spkId: { L: 'unknown', R: 'unknown' },
+    state: 'idle', stateT0: 0, bgSum: [null, null], bgN: 0,
+    noiseVals: [[], []],
+    curDelta: [null, null], curEnergy: [0, 0],
+    micMaxAbs: [0, 0], blockPeak: [0, 0], micN: 0,
+    activePhase: null,
+    startedAt: null
+  };
+
+  function setStatus(s) { statusEl.textContent = s; }
+  function curSrc() { return S.sources[S.src]; }
+  function srcLabel() { return S.src === 'L' ? '左ch' : '右ch'; }
+  function binCm() { return SPEED_OF_SOUND_CM / (2 * S.fs); }
+  function samplesForCm(cm) { return cm * 2 * S.fs / SPEED_OF_SOUND_CM; }
+  function round5(x) { return Math.round(x * 100000) / 100000; }
+
+  /* ---------- TX: stereo, one channel at a time ----------
+     Stereo period buffer (chirp in both channels) -> splitter ->
+     per-channel gains -> merger -> master gain -> destination.
+     Selecting a source opens only that channel's gain. If iOS
+     downmixes the output before the speakers, L and R modes will
+     produce identical data - which is itself a finding. */
+  function startTx() {
+    var periodBuf = S.ctx.createBuffer(2, S.periodN, S.fs);
+    for (var ch = 0; ch < 2; ch++) {
+      var d = periodBuf.getChannelData(ch);
+      for (var i = 0; i < S.chirpN; i++) d[i] = S.chirp.i[i];
+    }
+    var srcNode = S.ctx.createBufferSource();
+    srcNode.buffer = periodBuf; srcNode.loop = true;
+    var splitter = S.ctx.createChannelSplitter(2);
+    var merger = S.ctx.createChannelMerger(2);
+    S.gainL = S.ctx.createGain(); S.gainR = S.ctx.createGain();
+    srcNode.connect(splitter);
+    splitter.connect(S.gainL, 0);
+    splitter.connect(S.gainR, 1);
+    S.gainL.connect(merger, 0, 0);
+    S.gainR.connect(merger, 0, 1);
+    var master = S.ctx.createGain(); master.gain.value = TX_GAIN;
+    merger.connect(master); master.connect(S.ctx.destination);
+    applyTxSource();
+    srcNode.start();
+  }
+  function applyTxSource() {
+    if (!S.gainL) return;
+    S.gainL.gain.value = S.src === 'L' ? 1 : 0;
+    S.gainR.gain.value = S.src === 'R' ? 1 : 0;
+  }
+
+  /* ---------- RX: up to 2 channels into separate rings ---------- */
+  function onAudioProcess(e) {
+    var nch = e.inputBuffer.numberOfChannels;
+    if (nch > S.chanCount) S.chanCount = nch;
+    var blockLen = e.inputBuffer.getChannelData(0).length;
+    for (var c = 0; c < 2 && c < nch; c++) {
+      var input = e.inputBuffer.getChannelData(c);
+      var ring = S.rings[c], rl = S.ringLen, peak = 0;
+      for (var i = 0; i < input.length; i++) {
+        var v = input[i], a = v < 0 ? -v : v;
+        if (a > peak) peak = a;
+        if (a > S.micMaxAbs[c]) S.micMaxAbs[c] = a;
+        ring[(S.writeAbs + i) % rl] = v;
+      }
+      S.blockPeak[c] = peak;
+    }
+    S.writeAbs += blockLen;
+    S.micN += blockLen;
+  }
+
+  function copySegment(c, segStartAbs) {
+    var seg = new Float32Array(S.segLen);
+    var ring = S.rings[c], rl = S.ringLen;
+    for (var i = 0; i < S.segLen; i++) seg[i] = ring[(segStartAbs + i) % rl];
+    return seg;
+  }
+
+  function processTick() {
+    if (!S.running) return;
+    var now = performance.now();
+    if (S.state === 'settle') {
+      if (now - S.stateT0 >= 800) { S.state = 'bg'; S.bgN = 0; S.bgSum = [null, null]; }
+      else return;
+    }
+    if (S.writeAbs < S.segLen) return;
+    var segStart = Math.floor((S.writeAbs - S.segLen) / S.periodN) * S.periodN;
+    var nch = S.chanCount;
+
+    for (var c = 0; c < nch; c++) {
+      var seg = copySegment(c, segStart);
+      if (S.anchors[c] === null) {
+        S.anchors[c] = findAnchor(seg, 0, S.chirp.i, S.chirp.q, S.periodN);
+        S.anchorCheck[c] = now;
+      } else if (now - S.anchorCheck[c] > 3000) {
+        var from = Math.max(0, S.anchors[c] - 30);
+        var win = correlateProfile(seg, 0, S.chirp.i, S.chirp.q, from, 61, 1);
+        var bi = 0; for (var wi = 1; wi < win.length; wi++) if (win[wi] > win[bi]) bi = wi;
+        if (Math.abs(from + bi - S.anchors[c]) >= 2) S.anchors[c] = from + bi;
+        S.anchorCheck[c] = now;
+      }
+      var prof = correlateProfile(seg, 0, S.chirp.i, S.chirp.q, S.anchors[c] + MIN_BIN, PROFILE_BINS, 1);
+
+      if (S.state === 'bg') {
+        if (!S.bgSum[c]) S.bgSum[c] = new Float32Array(PROFILE_BINS);
+        for (var j = 0; j < PROFILE_BINS; j++) S.bgSum[c][j] += prof[j];
+        if (c === 0) {
+          S.bgN++;
+          setStatus('背景取得中…（音源 ' + srcLabel() + '）手を離してください (' + S.bgN + '/12)');
+        }
+        if (c === nch - 1 && S.bgN >= 12) {
+          for (var cc = 0; cc < nch; cc++) {
+            var bgArr = new Float32Array(PROFILE_BINS);
+            for (var k = 0; k < PROFILE_BINS; k++) bgArr[k] = S.bgSum[cc][k] / S.bgN;
+            curSrc().bg[cc] = bgArr;
+            S.bgSum[cc] = null;
+          }
+          S.noiseVals = [[], []];
+          S.state = 'noise'; S.stateT0 = now;
+          setStatus('ノイズフロア計測中… そのまま手を離してください');
+        }
+        continue;
+      }
+      if (!curSrc().bg[c]) continue;
+
+      var delta = profileDeltaAbs(prof, curSrc().bg[c]);
+      var energy = sumAbs(delta);
+      S.curDelta[c] = delta; S.curEnergy[c] = energy;
+
+      if (S.state === 'noise') {
+        S.noiseVals[c].push(energy);
+        if (c === nch - 1 && now - S.stateT0 >= 1000) {
+          for (var c2 = 0; c2 < nch; c2++) {
+            var s = 0, vals = S.noiseVals[c2];
+            for (var m = 0; m < vals.length; m++) s += vals[m];
+            curSrc().noiseFloor[c2] = vals.length ? s / vals.length : 0;
+          }
+          S.state = 'ready';
+          setStatus('準備完了（音源 ' + srcLabel() + '）。フェーズボタンを押して計測してください');
+          enablePhaseButtons(true);
+          copyBtn.disabled = false;
+          refreshSrcUI();
+          updateJson();
+        }
+        continue;
+      }
+
+      if (S.activePhase) {
+        S.activePhase.stats[c].addUltra(energy);
+        S.activePhase.stats[c].addProfile(delta);
+      }
+    }
+
+    if (S.activePhase) {
+      var remain = Math.max(0, S.activePhase.endsAt - now);
+      setStatus('フェーズ「' + PHASE_LABELS[S.activePhase.key] + '」（音源 ' + srcLabel() + '）計測中… 残り ' + (remain / 1000).toFixed(1) + '秒');
+      if (remain <= 0) finishPhase();
+    }
+  }
+
+  /* ---------- phases ---------- */
+  function enablePhaseButtons(on) {
+    var btns = document.querySelectorAll('button.phase');
+    for (var i = 0; i < btns.length; i++) btns[i].disabled = !on || !!S.activePhase;
+  }
+  function startPhase(key) {
+    if (S.state !== 'ready' || S.activePhase) return;
+    S.activePhase = {
+      key: key,
+      stats: [new PhaseStats(), new PhaseStats()],
+      endsAt: performance.now() + PHASE_MS
+    };
+    enablePhaseButtons(false);
+    document.querySelector('button.phase[data-phase="' + key + '"]').classList.add('active');
+  }
+  function finishPhase() {
+    var ap = S.activePhase; if (!ap) return;
+    S.activePhase = null;
+    var rec = { channels: [] };
+    for (var c = 0; c < S.chanCount; c++) {
+      var st = ap.stats[c];
+      var mean = st.meanProfile();
+      var ds = mean ? downsampleProfile(mean, 60) : null;
+      var profArr = null;
+      if (ds) {
+        profArr = [];
+        for (var i = 0; i < ds.values.length; i++) profArr.push(round5(ds.values[i]));
+      }
+      rec.channels.push({
+        ultraMean: round5(st.uN ? st.uSum / st.uN : 0),
+        ultraMax: round5(st.uMax),
+        frames: st.uN,
+        profile: profArr
+      });
+    }
+    curSrc().results[ap.key] = rec;
+    document.querySelector('button.phase[data-phase="' + ap.key + '"]').classList.remove('active');
+    enablePhaseButtons(true);
+    renderTable();
+    updateJson();
+    setStatus('フェーズ「' + PHASE_LABELS[ap.key] + '」を記録しました（音源 ' + srcLabel() + '）');
+  }
+
+  /* ---------- source switching ---------- */
+  function setSource(src) {
+    if (S.activePhase || src === S.src) { refreshSrcUI(); return; }
+    S.src = src;
+    applyTxSource();
+    S.anchors = [null, null];
+    S.curDelta = [null, null]; S.curEnergy = [0, 0];
+    if (!S.running) { refreshSrcUI(); return; }
+    if (curSrc().bg[0]) {
+      S.state = 'ready';
+      enablePhaseButtons(true);
+      copyBtn.disabled = false;
+      setStatus('音源を ' + srcLabel() + ' に切り替えました（この音源の背景は取得済み）。そのままフェーズ計測できます');
+    } else {
+      S.state = 'settle'; S.stateT0 = performance.now();
+      enablePhaseButtons(false);
+      setStatus('音源を ' + srcLabel() + ' に切り替えました。この音源の背景を取ります。手をスマホから離してください');
+    }
+    refreshSrcUI();
+    updateJson();
+  }
+  function refreshSrcUI() {
+    $('srcL').classList.toggle('active', S.src === 'L');
+    $('srcR').classList.toggle('active', S.src === 'R');
+    var d = curSrc();
+    $('srcState').textContent = '現在の音源：' + srcLabel() +
+      '／背景 ' + (d.bg[0] ? '取得済み' : '未取得') +
+      '／ノイズフロア ch0: ' + (d.noiseFloor[0] === null ? '-' : d.noiseFloor[0].toFixed(4)) +
+      ' ch1: ' + (d.noiseFloor[1] === null ? '-' : d.noiseFloor[1].toFixed(4));
+  }
+
+  /* ---------- results ---------- */
+  function renderTable() {
+    var srcs = ['L', 'R'];
+    for (var si = 0; si < srcs.length; si++) {
+      for (var pi = 0; pi < PHASES.length; pi++) {
+        var row = document.querySelector('tr[data-row="' + srcs[si] + '-' + PHASES[pi] + '"]');
+        if (!row) continue;
+        var r = S.sources[srcs[si]].results[PHASES[pi]];
+        row.cells[2].textContent = r && r.channels[0] ? r.channels[0].ultraMean.toFixed(4) : '-';
+        row.cells[3].textContent = r && r.channels[1] ? r.channels[1].ultraMean.toFixed(4) : '-';
+      }
+    }
+  }
+  function sourceJson(d) {
+    var phases = {};
+    for (var i = 0; i < PHASES.length; i++)
+      if (d.results[PHASES[i]]) phases[PHASES[i]] = d.results[PHASES[i]];
+    return { noiseFloor: d.noiseFloor, phases: phases };
+  }
+  function buildJson() {
+    return {
+      app: 'sonic-stereo',
+      version: 1,
+      createdAt: new Date().toISOString(),
+      environment: {
+        userAgent: navigator.userAgent,
+        sampleRate: S.fs,
+        chirp: { f0: S.f0, f1: S.f1, chirpMs: CHIRP_MS, periodMs: PERIOD_MS, txGain: TX_GAIN },
+        inputChannels: S.chanCount,
+        audioRequested: S.requestedConstraints,
+        audioTrackSettings: S.trackSettings,
+        micMaxAbs: S.micMaxAbs
+      },
+      placement: 'landscape-flat',
+      speakerIdentity: S.spkId,
+      anchors: S.anchors,
+      binCm: binCm(),
+      sources: { L: sourceJson(S.sources.L), R: sourceJson(S.sources.R) }
+    };
+  }
+  function updateJson() { $('jsonOut').textContent = JSON.stringify(buildJson(), null, 2); }
+
+  /* ---------- drawing ---------- */
+  function drawProfile() {
+    var cv = $('profileCanvas'), ctx = cv.getContext('2d');
+    var W = cv.width, H = cv.height;
+    ctx.fillStyle = '#111'; ctx.fillRect(0, 0, W, H);
+    var colors = ['#4ade80', '#f59e0b'];
+    var max = 0.02, c, i;
+    for (c = 0; c < S.chanCount; c++) {
+      var d0 = S.curDelta[c];
+      if (d0) for (i = 0; i < d0.length; i++) if (d0[i] > max) max = d0[i];
+    }
+    for (c = 0; c < S.chanCount; c++) {
+      var delta = S.curDelta[c];
+      if (!delta) continue;
+      var bw = W / delta.length;
+      ctx.fillStyle = colors[c];
+      ctx.globalAlpha = c === 1 ? 0.75 : 1;
+      for (i = 0; i < delta.length; i++) {
+        var h = (delta[i] / max) * (H - 22);
+        ctx.fillRect(i * bw, H - 18 - h, Math.max(1, bw - 0.5), h);
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = '#aaa'; ctx.font = '20px sans-serif';
+    var ticks = [0, 25, 50, 75, 100];
+    for (i = 0; i < ticks.length; i++) {
+      var x = ((samplesForCm(ticks[i]) - MIN_BIN) / PROFILE_BINS) * W;
+      if (x < 0 || x > W - 30) continue;
+      ctx.fillText(ticks[i] + (ticks[i] === 100 ? 'cm' : ''), x, H - 2);
+    }
+  }
+  function drawLoop() {
+    drawProfile();
+    $('roChCount').textContent = S.chanCount;
+    $('roMax0').textContent = S.blockPeak[0].toFixed(3);
+    $('roMax1').textContent = S.chanCount > 1 ? S.blockPeak[1].toFixed(3) : '（なし）';
+    $('roE0').textContent = S.curEnergy[0].toFixed(4);
+    $('roE1').textContent = S.chanCount > 1 ? S.curEnergy[1].toFixed(4) : '（なし）';
+    if (S.running) requestAnimationFrame(drawLoop);
+  }
+
+  /* ---------- start ---------- */
+  function start() {
+    startBtn.disabled = true;
+    setStatus('許可を待っています…');
+    var AC = window.AudioContext || window.webkitAudioContext;
+    S.ctx = new AC();
+    if (S.ctx.state !== 'running') S.ctx.resume();
+    S.fs = S.ctx.sampleRate;
+    S.chirp = makeChirpPair(S.fs, S.f0, S.f1, CHIRP_MS / 1000);
+    S.chirpN = S.chirp.i.length;
+    S.periodN = Math.round(S.fs * PERIOD_MS / 1000);
+    S.segLen = S.periodN + S.chirpN + 320;
+    S.ringLen = S.fs * 3;
+    S.rings = [new Float32Array(S.ringLen), new Float32Array(S.ringLen)];
+    S.requestedConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    navigator.mediaDevices.getUserMedia({ audio: S.requestedConstraints, video: false })
+      .then(function (stream) {
+        S.micStream = stream;
+        var track = stream.getAudioTracks()[0];
+        if (track && track.getSettings) S.trackSettings = track.getSettings();
+        var micSource = S.ctx.createMediaStreamSource(stream);
+        S.procNode = S.ctx.createScriptProcessor(4096, 2, 1);
+        S.procNode.onaudioprocess = onAudioProcess;
+        var zero = S.ctx.createGain(); zero.gain.value = 0;
+        micSource.connect(S.procNode);
+        S.procNode.connect(zero); zero.connect(S.ctx.destination);
+        startTx();
+        S.running = true;
+        S.startedAt = new Date().toISOString();
+        S.state = 'settle'; S.stateT0 = performance.now();
+        $('srcL').disabled = false; $('srcR').disabled = false;
+        bgBtn.disabled = false;
+        $('roFs').textContent = S.fs;
+        $('roConstraints').textContent = JSON.stringify(S.requestedConstraints);
+        setStatus('背景を取ります。手をスマホから離してください');
+        refreshSrcUI();
+        setInterval(processTick, 50);
+        requestAnimationFrame(drawLoop);
+      })
+      .catch(function (err) {
+        setStatus('マイク許可が得られませんでした: ' + (err && err.message));
+        startBtn.disabled = false;
+      });
+  }
+
+  startBtn.addEventListener('click', start);
+  bgBtn.addEventListener('click', function () {
+    if (!S.running || S.activePhase) return;
+    S.sources[S.src] = newSourceData();
+    S.anchors = [null, null];
+    S.state = 'settle'; S.stateT0 = performance.now();
+    enablePhaseButtons(false);
+    renderTable();
+    refreshSrcUI();
+    updateJson();
+    setStatus('音源 ' + srcLabel() + ' の背景を取り直します。手をスマホから離してください');
+  });
+  $('srcL').addEventListener('click', function () { setSource('L'); });
+  $('srcR').addEventListener('click', function () { setSource('R'); });
+  var phaseBtns = document.querySelectorAll('button.phase');
+  for (var i = 0; i < phaseBtns.length; i++) {
+    (function (btn) {
+      btn.addEventListener('click', function () { startPhase(btn.getAttribute('data-phase')); });
+    })(phaseBtns[i]);
+  }
+  var spkBtns = document.querySelectorAll('button.spk');
+  for (var j = 0; j < spkBtns.length; j++) {
+    (function (btn) {
+      btn.addEventListener('click', function () {
+        var ch = btn.getAttribute('data-ch');
+        S.spkId[ch] = btn.getAttribute('data-id');
+        var same = document.querySelectorAll('button.spk[data-ch="' + ch + '"]');
+        for (var k = 0; k < same.length; k++) same[k].classList.toggle('active', same[k] === btn);
+        updateJson();
+      });
+    })(spkBtns[j]);
+  }
+  copyBtn.addEventListener('click', function () {
+    var text = $('jsonOut').textContent;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { setStatus('結果JSONをコピーしました'); });
+    }
+  });
+  updateJson();
+})();
+}
+</script>
+</body>
+</html>
