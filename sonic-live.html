@@ -96,7 +96,7 @@
 
 <p><button id="copyBtn" disabled>結果JSONをコピー</button></p>
 <pre id="jsonOut">{}</pre>
-<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、静止時の背景を差し引いた変化分プロファイル（58ビン）でゾーンを分類します。分類は差分方式です：較正・試行の両プロファイルから「手なし」重心を差し引いた差分プロファイル同士を、正規化しないユークリッド距離の最近傍で判定します。v5 のライブ検知では、100ms ごとのフレームを1枚ずつ分類し、直近9フレームの多数決を表示します（1回の平均プロファイルで判定していた従来方式との違いは、置きながら判定を見て調整できることと、多数決で瞬間的な外れを均すことです）。検証モードでは3秒間そのまま置き続け、その間のフレーム多数決を1問の答えとして採点します。音声入力が止まった場合は自動で取り直しを試みます。</p>
+<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、静止時の背景を差し引いた変化分プロファイル（58ビン）でゾーンを分類します。分類は素のプロファイル同士をユークリッド距離の最近傍で判定します（過去データの再解析で、「手なし重心を引いて負値を潰す」差分方式より素の距離の方が両セッションとも成績が良いと分かったため、v5.1 で切り替えました）。ライブ検知では、100ms ごとのフレームを1枚ずつ分類し、直近9フレームの多数決を表示します（置きながら判定を見て調整できることと、多数決で瞬間的な外れを均すことが狙いです）。検証モードでは3秒間そのまま置き続け、その間のフレーム多数決を1問の答えとして採点します。音声入力が止まった場合は自動で取り直しを試みます。</p>
 
 <script>
 'use strict';
@@ -347,6 +347,26 @@ function euclidDist(a, b) {
    distance over ALL zones (no energy gate, no normalization).
    Returns the raw profile sum as 'energy' (same meaning as v4.1)
    plus 'diffEnergy', the sum of the difference profile. */
+/* Raw-profile nearest centroid (euclidean). Offline reanalysis of the
+   two valid field sessions (2026-12-21) showed the diff transform
+   (subtract 'none' centroid, clamp negatives to 0) was LOSING
+   information: raw profiles scored 16/30 on both sessions vs 13/30
+   and 15/30 for the diff variants. The live page therefore classifies
+   raw profiles against the plain centroids. */
+function classifyRawProfile(profile, centroids) {
+  var best = null, bestDist = Infinity, distances = {}, z, i, d, s;
+  for (var zi = 0; zi < ZONES.length; zi++) {
+    z = ZONES[zi];
+    var c = centroids[z];
+    if (!c) continue;
+    s = 0;
+    for (i = 0; i < profile.length; i++) { d = profile[i] - c[i]; s += d * d; }
+    distances[z] = Math.sqrt(s);
+    if (distances[z] < bestDist) { bestDist = distances[z]; best = z; }
+  }
+  return { predicted: best, distances: distances, by: 'raw-euclid' };
+}
+
 function classifyDiffProfile(profile, centroids, diffCentroids) {
   var diff = subtractBaseline(profile, centroids ? centroids.none : null);
   var sims = {}, dists = {}, best = null, bestD = Infinity, z, i;
@@ -479,6 +499,7 @@ if (typeof module !== 'undefined' && module.exports) {
     buildDiffCentroids: buildDiffCentroids,
     euclidDist: euclidDist,
     classifyDiffProfile: classifyDiffProfile,
+    classifyRawProfile: classifyRawProfile,
     medianOf: medianOf,
     tapDetected: tapDetected,
     FrameGate: FrameGate,
@@ -846,9 +867,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
   function liveFrame(delta) {
     var L = S.live;
-    if (!L || !L.on || !S.diffCentroids || !S.centroids) return;
+    if (!L || !L.on || !S.centroids) return;
     var ds = downsampleProfile(delta, DS_MAXBINS);
-    var res = classifyDiffProfile(ds.values, S.centroids, S.diffCentroids);
+    var res = classifyRawProfile(ds.values, S.centroids);
     if (!res || !res.predicted) return;
     L.hist.push(res.predicted);
     if (L.hist.length > LIVE_WIN) L.hist.shift();
@@ -1167,7 +1188,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return out;
   }
   function buildJson() {
-    var calib = { samplesPerZone: CALIB_PER_ZONE, zones: {}, classifier: 'diff-centroid-euclid-live', tapVibBaseline: round4(S.tapBaseline) };
+    var calib = { samplesPerZone: CALIB_PER_ZONE, zones: {}, classifier: 'raw-centroid-euclid-live', tapVibBaseline: round4(S.tapBaseline) };
     for (var i = 0; i < ZONES.length; i++) {
       var z = ZONES[i];
       var samples = [];
@@ -1215,8 +1236,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
     return {
       app: 'sonic-live',
-      version: 5,
-      classifier: 'diff-centroid-euclid-live',
+      version: 5.1,
+      classifier: 'raw-centroid-euclid-live',
       createdAt: new Date().toISOString(),
       environment: {
         userAgent: navigator.userAgent,
