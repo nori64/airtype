@@ -32,16 +32,20 @@ const CONFIG = Object.freeze({
   calibrateRetryMs: 9000,  // 失敗音を出し、自動で静止待ちを続ける間隔
   calibrateGapMs: 250,     // v0.2: キャリブレーションの静止累積で1フレームに加算する間隔の上限。長い間隔でも「動いた」扱いにしない
   calibrateGraceMs: 800,   // v0.2: キャリブレーション中に条件を満たさない状態がこの時間を超えたら初めて進捗をリセット
-  tapSpeed: 2.55,          // 下向き速度の閾値（キー/秒）。誤発火が多ければ上げる
+  tapSpeed: 3.5,           // v0.4: 相対座標の下向き速度の閾値（キー/秒）
   brakeRatio: .34,         // 下向き最高速度のこの割合以下で急減速
-  minStroke: .115,         // 細かな揺れを除く最低下降量（キー）
+  minStroke: .30,          // v0.4: 細かな揺れを除く最低下降量（相対座標・平滑済み、キー）
   peakWindowMs: 235,       // 下降から減速・反転を待つ上限
-  refractoryMs: 120,       // 同じ指の不応期
-  homeRadius: .40,         // 発火後、再び受け付けるためのホーム半径（キー）
-  thumbHomeRadius: .55,    // 親指の復帰半径（キー）
+  refractoryMs: 250,       // v0.4: 同じ指の不応期
+  rearmRadius: .12,        // v0.4: 再武装に必要なホーム復帰（相対座標、キー）
+  teleportStep: .5,        // v0.4: 相対座標がこれを超えて跳んだらテレポートとしてリセット（キー）
+  reacquireGuardMs: 150,   // v0.4: 手の再検出直後はこの時間タップ判定しない
+  flexAssistStroke: .18,   // v0.4: 屈曲アシストが効く最低下降量（キー）
+  flexAssistShrink: .10,   // v0.4: 屈曲アシストに必要な指先−MCP距離の縮み（キー）
+  smoothBase: .35,         // v0.4: 速度適応平滑の基本係数（静止時）
+  smoothGain: 3.5,         // v0.4: 速度適応平滑の追従ゲイン（キー単位の跳びあたり）
   maxKeyDistance: .88,     // キーから大きく外れた動きは無視（キー）
   thumbReach: 1.25,        // 親指の有効範囲（キー）
-  maxStep: 1.80,           // 1フレームの大きな位置飛びを除外（キー）
   overlap: .17,           // 追跡中に2本の指先が重なったとみなす距離（キー）
   maxGapMs: 240,           // 長いフレーム間隔をまたいで速度を計算しない
   lossMs: 600,             // 両手ロストの確定時間。短い遮蔽では音を鳴らさない
@@ -451,7 +455,7 @@ function basis(anchors){
   const x=unit(add(a,b)), y={x:-x.y,y:x.x};
   return {x,y};
 }
-function buildKeyboard(anchors){
+function buildKeyboard(anchors,flexHome={},refHome={}){
   const pitch={};
   for(const side of SIDES){
     const hand=[];
@@ -480,11 +484,13 @@ function buildKeyboard(anchors){
   }
   insert('L4','Backspace',2,0,0);
   insert('R4','Space',2,0,0);
-  return {anchors,axes,pitch,keys,byFinger};
+  return {anchors,axes,pitch,keys,byFinger,flexHome,
+    refHome:{Left:refHome.Left||{x:0,y:0},Right:refHome.Right||{x:0,y:0}}};
 }
 function describeHands(hands,w,h){
   if(!hands.Left||!hands.Right)return {issue:'両手とすべての指先を映してください'};
   const anchors={},pitch={};
+  let hint='';
   for(const side of SIDES){
     const hand=hands[side];
     for(const i of TIP){
@@ -493,26 +499,30 @@ function describeHands(hands,w,h){
     }
     const p=pitch[side]=averagePitch(hand);
     if(p<Math.max(w,h)*CONFIG.minPitchRatio)return {issue:'カメラを手元に近づけてください'};
-    for(let a=0;a<TIP.length;a++){
+    // v0.4: 指先の分離はゲートではなくヒント。近すぎてもキャリブレーションは進める。
+    for(let a=0;a<TIP.length&&!hint;a++){
       for(let b=0;b<a;b++){
-        if(dist(hand[TIP[a]],hand[TIP[b]])<p*CONFIG.fingerSeparation)
-          return {issue:'指先が重ならないように少し広げてください'};
+        if(dist(hand[TIP[a]],hand[TIP[b]])<p*CONFIG.fingerSeparation){
+          hint='指先が重ならないように少し広げてください';break;
+        }
       }
     }
     if(dist(hand[8],hand[20])<p*1.98)return {issue:'4本の指をホームに並べてください'};
   }
   const axes=basis(anchors);
   if(!axes)return {issue:'両手の指先を同じ向きに並べてください'};
-  if(dot(diff(anchors.R8,anchors.L8),axes.x)<1.55*(pitch.Left+pitch.Right)/2)
-    return {issue:'左右の人差し指の間を3キー分ほど空けてください'};
-  return {anchors,pitch};
+  // v0.4: 人差し指同士の間隔もゲートではなくヒントにする。
+  if(!hint&&dot(diff(anchors.R8,anchors.L8),axes.x)<1.55*(pitch.Left+pitch.Right)/2)
+    hint='左右の人差し指の間を3キー分ほど空けてください';
+  return {anchors,pitch,hint};
 }
 class Calibration{
   constructor(){this.clear()}
   clear(){
-    this.start=null;this.progress=0;this.sampleCount=0;this.issue='';
+    this.start=null;this.progress=0;this.sampleCount=0;this.issue='';this.hint='';
     this.stillTime=0;this.lastT=null;this.issueSince=null;
     this.smooth=null;this.prev=null;this.first=null;this.pitch=null;this.mean={};
+    this.meanFlex={};this.meanRef={};
   }
   push(hands,w,h,t){
     const frame=describeHands(hands,w,h);
@@ -526,7 +536,19 @@ class Calibration{
       return null;
     }
     this.issue='';this.issueSince=null;
+    this.hint=frame.hint||'';
     const raw=frame.anchors, ids=Object.keys(raw);
+    // v0.4: タップ判定の相対座標と屈曲アシストのため、手の基準点（手首0と中指MCP9の
+    // 中点）と指先−MCP距離も、アンカーと一緒に平均しておく。
+    const refs={},flexes={};
+    for(const side of SIDES){
+      const hand=hands[side];
+      if(hand[0]&&hand[9])refs[side]={x:(hand[0].x+hand[9].x)/2,y:(hand[0].y+hand[9].y)/2};
+      for(const i of TIP){
+        const m=hand[MCP[i]];
+        if(m)flexes[fingerId(side,i)]=dist(hand[i],m)/frame.pitch[side];
+      }
+    }
     // v0.2: 指先ジッタを抑えるため、静止判定と平均には指数平滑した座標を使う。
     const now={};
     for(const id of ids){
@@ -544,6 +566,7 @@ class Calibration{
     if(moved){
       this.start=t;this.first=now;this.pitch=frame.pitch;
       this.sampleCount=0;this.stillTime=0;this.mean={};this.lastT=null;
+      this.meanFlex={};this.meanRef={};
     }
     // v0.2: 静止時間は累積で数える。1フレームの加算は上限でキャップする。
     if(this.lastT!==null){
@@ -555,60 +578,113 @@ class Calibration{
     for(const id of ids){
       const old=this.mean[id]||now[id];
       this.mean[id]=add(old,scale(diff(now[id],old),1/this.sampleCount));
+      if(flexes[id]!==undefined){
+        const oldF=this.meanFlex[id];
+        this.meanFlex[id]=oldF===undefined?flexes[id]:oldF+(flexes[id]-oldF)/this.sampleCount;
+      }
+    }
+    for(const side of SIDES){
+      if(!refs[side])continue;
+      const oldR=this.meanRef[side];
+      this.meanRef[side]=oldR?add(oldR,scale(diff(refs[side],oldR),1/this.sampleCount))
+        :{x:refs[side].x,y:refs[side].y};
     }
     this.progress=Math.min(1,this.stillTime/CONFIG.stillMs,this.sampleCount/CONFIG.minStillFrames);
-    if(this.progress>=1)return buildKeyboard(this.mean);
+    if(this.progress>=1)return buildKeyboard(this.mean,this.meanFlex,this.meanRef);
     return null;
   }
 }
 
+// 指先とその指の付け根（MCP）の対応。親指は MCP=2、他は 5/9/13/17。
+const MCP = {4:2, 8:5, 12:9, 16:13, 20:17};
+
+// 速度適応型の平滑（簡易One Euro）。静止時は基本係数で強く平滑し、生座標が
+// 平滑済み位置から大きく離れる（＝速い動き）ほど係数を1に近づけて追従を優先する。
+class AdaptiveSmooth{
+  constructor(){this.v=null;this.t=0}
+  seed(v,t){this.v=v;this.t=t;return v}
+  filter(v,t,pitch){
+    if(this.v===null)return this.seed(v,t);
+    const dt=t-this.t;
+    if(dt<=0)return this.v;
+    const step=Math.abs(v-this.v)/pitch;
+    const a=clamp(CONFIG.smoothBase+CONFIG.smoothGain*step,CONFIG.smoothBase,1);
+    this.v+=(v-this.v)*a;this.t=t;
+    return this.v;
+  }
+}
+
 // 1本ずつ独立した状態機械。下降開始→最大速度を追跡→急減速/反転→復帰待ち。
-// 速度は常に映像内の下方向が正。キーの上下方向とカメラの上下方向を分離する。
+// v0.4: 信号は絶対座標ではなく「指先 − 手の基準点（手首0と中指MCP9の中点）」の
+// 相対座標で作る。手全体の揺れとカメラブレは基準点と共通に動くため相殺される。
+// 速度は相対座標の画像下方向（+y）成分、下降量と復帰判定は平滑済み相対座標で測る。
+// 屈曲（指先−MCP距離のホーム時からの縮み）は補助信号で、単独では発火しない。
+// テレポート（相対座標の大きな跳び）と再検出直後のフレームでは発火しない。
 class FingerTap{
-  constructor(){this.lastHit=-Infinity;this.interrupt()}
-  interrupt(){this.prev=null;this.peak=null;this.armed=false;this.rested=false;this.returned=false}
-  step(point,t,kbd,id){
-    const [side,tip]=splitTip(id),pitch=kbd.pitch[side],home=kbd.anchors[id];
-    const near=dist(point,home)/pitch<=(tip===4?CONFIG.thumbHomeRadius:CONFIG.homeRadius);
-    const old=this.prev,dt=t-this.prevTime;
-    if(!old||dt<=0||dt>CONFIG.maxGapMs||dist(point,old)>CONFIG.maxStep*pitch){
-      this.interrupt();this.prev=point;this.prevTime=t;
-      this.rested=near;return null;
+  constructor(){this.lastHit=-Infinity;this.sx=new AdaptiveSmooth();this.sy=new AdaptiveSmooth();this.interrupt()}
+  interrupt(){this.prev=null;this.prevRaw=null;this.prevT=0;this.peak=null;this.armed=false;this.rested=false;this.returned=false;this.maxShrink=0}
+  seed(rel,t){this.sx.seed(rel.x,t);this.sy.seed(rel.y,t)}
+  step(rel,abs,t,kbd,id,flex,guardUntil){
+    const [side,tip]=splitTip(id),pitch=kbd.pitch[side];
+    const homeRel=diff(kbd.anchors[id],kbd.refHome[side]);
+    const nearHome=p=>{const d=diff(p,homeRel);return Math.hypot(d.x,d.y)<=CONFIG.rearmRadius*pitch};
+    // テレポートガード（再検出直後）: 座標が安定するまで判定しない。
+    if(t<guardUntil){
+      this.interrupt();this.seed(rel,t);
+      this.prevRaw=rel;this.prevT=t;this.rested=nearHome(rel);
+      return null;
     }
-    const speed=(point.y-old.y)*1000/(dt*pitch);
-    this.prev=point;this.prevTime=t;
+    const old=this.prev,dt=t-this.prevT;
+    // テレポートガード（大きな跳び）: 相対座標が跳んだフレームはリセットする。
+    if(!old||dt<=0||dt>CONFIG.maxGapMs||dist(rel,this.prevRaw)>CONFIG.teleportStep*pitch){
+      this.interrupt();this.seed(rel,t);
+      this.prev={x:rel.x,y:rel.y};this.prevRaw=rel;this.prevT=t;
+      this.rested=nearHome(rel);
+      return null;
+    }
+    const point={x:this.sx.filter(rel.x,t,pitch),y:this.sy.filter(rel.y,t,pitch)};
+    const speed=(rel.y-this.prevRaw.y)*1000/(dt*pitch);
+    const near=nearHome(point);
+    const shrink=(kbd.flexHome?.[id]??flex)-flex;
+    this.prev=point;this.prevRaw=rel;this.prevT=t;
     if(!this.armed){
       // ロスト復帰と発火直後の沈み込みを新しいストロークにしない。
-      // ホームに戻る大きな下向き移動が終わってから再開する。
-      // 不応期のうちにホームへ戻っても、その事実を保持する。
+      // ホームへ戻って静止するまで再武装しない。不応期のうちにホームへ戻っても保持する。
       if(near && speed<CONFIG.tapSpeed && (this.rested||speed<=0))this.returned=true;
       this.rested=near;
       if(!this.returned||t-this.lastHit<CONFIG.refractoryMs)return null;
       this.armed=true;
     }
-    if(this.peak && t-this.peak.start>CONFIG.peakWindowMs)this.peak=null;
+    if(this.peak && t-this.peak.start>CONFIG.peakWindowMs){this.peak=null;this.maxShrink=0}
     if(!this.peak && speed>=CONFIG.tapSpeed){
-      this.peak={start:this.prevTime-dt,fromY:old.y,speed,point};return null;
+      this.peak={start:this.prevT-dt,fromY:old.y,speed,point,abs};
+      this.maxShrink=shrink;
+      return null;
     }
     const candidate=this.peak;
     if(!candidate)return null;
     candidate.speed=Math.max(candidate.speed,speed);
-    if(point.y>=candidate.point.y)candidate.point=point;
+    this.maxShrink=Math.max(this.maxShrink,shrink);
+    if(point.y>=candidate.point.y){candidate.point=point;candidate.abs=abs}
     if(speed>candidate.speed*CONFIG.brakeRatio)return null;
     this.peak=null;
     // 反転を観測した時点では既に指が浮いているので、直前の最下点を採用する。
     const contact=candidate.point;
-    if((contact.y-candidate.fromY)/pitch<CONFIG.minStroke)return null;
+    const stroke=(contact.y-candidate.fromY)/pitch;
+    // 屈曲は補助信号: 下降量が少し足りないときだけ、十分な縮みがあれば補う。
+    const assisted=stroke>=CONFIG.flexAssistStroke&&this.maxShrink>=CONFIG.flexAssistShrink;
+    this.maxShrink=0;
+    if(stroke<CONFIG.minStroke&&!assisted)return null;
     let chosen=null,best=Infinity;
     for(const key of kbd.byFinger[id]){
-      const d=dist(contact,key.pos)/pitch;
+      const d=dist(candidate.abs,key.pos)/pitch;
       if(d<best){chosen=key;best=d}
     }
     if(!chosen||best>(tip===4?CONFIG.thumbReach:CONFIG.maxKeyDistance))return null;
     this.armed=false;this.rested=near;this.returned=near&&speed<=0;this.lastHit=t;
-    const delta=diff(contact,home);
+    const delta=diff(candidate.abs,kbd.anchors[id]);
     return {id,finger:fingerName(side,tip),key:chosen.key,row:chosen.row,
-      distance:round3(dist(contact,home)/pitch),
+      distance:round3(dist(candidate.abs,kbd.anchors[id])/pitch),
       dx:round3(dot(delta,kbd.axes.x)/pitch),dy:round3(dot(delta,kbd.axes.y)/pitch)};
   }
 }
@@ -616,6 +692,8 @@ class TypingEngine{
   constructor(){this.reset()}
   reset(){
     this.calibration=new Calibration();this.keyboard=null;this.taps={};
+    this.present={Left:false,Right:false};
+    this.reacq={Left:-Infinity,Right:-Infinity};
     for(const side of SIDES)for(const i of TIP)this.taps[fingerId(side,i)]=new FingerTap();
   }
   update(hands,w,h,t){
@@ -626,6 +704,13 @@ class TypingEngine{
     const hits=[];
     for(const side of SIDES){
       const points=hands[side],p=this.keyboard.pitch[side];
+      // v0.4: 手の再検出時刻を記録し、直後の座標をタップ判定から守る。
+      if(points&&inside(points[0],w,h)&&inside(points[9],w,h)){
+        if(!this.present[side])this.reacq[side]=t;
+        this.present[side]=true;
+      }else{
+        this.present[side]=false;
+      }
       const hidden=new Set();
       if(points){
         // 指が重なっている間は、その2本だけを休止する。遮蔽解除を下降扱いにしない。
@@ -634,10 +719,16 @@ class TypingEngine{
           if(dist(points[i],points[j])<p*CONFIG.overlap){hidden.add(i);hidden.add(j)}
         }
       }
+      // v0.4: 手全体の代表点（手首0と中指MCP9の中点）。指先の相対座標の基準。
+      const ref=points&&inside(points[0],w,h)&&inside(points[9],w,h)
+        ? {x:(points[0].x+points[9].x)/2,y:(points[0].y+points[9].y)/2} : null;
+      const guardUntil=this.reacq[side]+CONFIG.reacquireGuardMs;
       for(const i of TIP){
         const id=fingerId(side,i),tap=this.taps[id],tip=points?.[i];
-        if(!inside(tip,w,h)||hidden.has(i)){tap.interrupt(); continue}
-        const hit=tap.step(tip,t,this.keyboard,id);
+        if(!ref||!inside(tip,w,h)||hidden.has(i)){tap.interrupt(); continue}
+        const mcp=points[MCP[i]];
+        const flex=inside(mcp,w,h)?dist(tip,mcp)/p:(this.keyboard.flexHome[id]??0);
+        const hit=tap.step(diff(tip,ref),tip,t,this.keyboard,id,flex,guardUntil);
         if(hit)hits.push(hit);
       }
     }
@@ -1365,7 +1456,7 @@ function frameState(hands,w,h,t,frameTime){
     const cal=engine.calibration;
     $('progress').firstElementChild.style.transform='scaleX('+cal.progress+')';
     statusLine(cal.progress?'調整中 '+Math.floor(cal.progress*100)+'%':!n?'両手を検出中':n===1?'片手のみ検出':'調整中','wait');
-    const hint=t-calibSince<2300?'':(!n&&lighting(t))||cal.issue;
+    const hint=t-calibSince<2300?'':(!n&&lighting(t))||cal.issue||cal.hint;
     message(hint||calibrationMessage);
     if(t>=retryAt){
       retryAt=t+CONFIG.calibrateRetryMs;
