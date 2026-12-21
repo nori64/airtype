@@ -1,0 +1,1446 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050d18">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/ https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task; media-src 'self' blob:; img-src data: blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Airtype｜カメラキーボード</title>
+<script>
+'use strict';
+// 調整はここから。長さの単位「キー」は、左右の手ごとに推定した平均の指間距離。
+// CDNのバージョンや配信元を変更する場合は、上のContent-Security-Policyも更新する。
+const CONFIG = Object.freeze({
+  visionRoot: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304',
+  modelURL: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+  resolutions: [[1280,720],[960,540],[640,360]], // 背面カメラの要求サイズ（優先順）
+  cameraFPS: 30,           // 希望フレームレート
+  countdownSec: 5,         // 設置時間
+  detectorConfidence: .55, // MediaPipeの手検出・存在の信頼度
+  trackingConfidence: .50, // MediaPipeの追跡の信頼度
+  labelConfidence: .50,    // 左右判定の最低信頼度。座標による補完はしない（v0.2で.58から緩和）
+  farRow: .75,             // ホーム→Q行の間隔（Z行の間隔に対する比率）
+  rowPitch: 1,             // ホーム→Z行の間隔（キー）
+  stagger: .25,            // Q行は左、Z行は右にずらす量（キー）
+  stillMs: 1000,           // 全10指を連続して静止させる時間
+  stillFrame: .30,         // フレーム間で許す指先の移動（キー）（v0.2で.20から緩和）
+  stillDrift: .50,         // 静止開始時からの最大移動（キー）（v0.2で.32から緩和）
+  minStillFrames: 6,       // 数フレームの停止だけで確定しない
+  minPitchRatio: .009,     // 推定キー幅の下限（映像の長辺比）
+  fingerSeparation: .25,   // 隣り合う指先がこれより近いと静止判定を保留（v0.2で.32から緩和）
+  calibrateRetryMs: 9000,  // 失敗音を出し、自動で静止待ちを続ける間隔
+  calibrateGapMs: 250,     // v0.2: キャリブレーションの静止累積で1フレームに加算する間隔の上限。長い間隔でも「動いた」扱いにしない
+  calibrateGraceMs: 800,   // v0.2: キャリブレーション中に条件を満たさない状態がこの時間を超えたら初めて進捗をリセット
+  tapSpeed: 2.55,          // 下向き速度の閾値（キー/秒）。誤発火が多ければ上げる
+  brakeRatio: .34,         // 下向き最高速度のこの割合以下で急減速
+  minStroke: .115,         // 細かな揺れを除く最低下降量（キー）
+  peakWindowMs: 235,       // 下降から減速・反転を待つ上限
+  refractoryMs: 120,       // 同じ指の不応期
+  homeRadius: .40,         // 発火後、再び受け付けるためのホーム半径（キー）
+  thumbHomeRadius: .55,    // 親指の復帰半径（キー）
+  maxKeyDistance: .88,     // キーから大きく外れた動きは無視（キー）
+  thumbReach: 1.25,        // 親指の有効範囲（キー）
+  maxStep: 1.80,           // 1フレームの大きな位置飛びを除外（キー）
+  overlap: .17,           // 追跡中に2本の指先が重なったとみなす距離（キー）
+  maxGapMs: 240,           // 長いフレーム間隔をまたいで速度を計算しない
+  lossMs: 600,             // 両手ロストの確定時間。短い遮蔽では音を鳴らさない
+  notifyMs: 5000,          // 同じ音声案内の最短間隔
+  slowMs: 44,              // 処理時間の移動平均がこれを超えたら間引く
+  fastMs: 30,              // これを下回ったら全フレーム処理に戻る
+  stallMs: 12000,          // カメラ映像の途絶を検出する時間（v0.1で6.5秒→12秒に延長。初回検出では終了せずカメラ再起動で回復を試す）
+  firstFrameGraceMs: 20000, // 起動直後、最初のフレームが処理されるまでの stall 猶予（初回推論のコンパイル等を許容）
+  logLimit: 50,            // 保持する直近の打鍵数（ページを閉じると破棄）
+  volume: .17              // Web Audioの音量（0〜1）
+});
+</script>
+<style>
+:root{
+  color-scheme:dark; --night:#050d18; --panel:#0b1727; --white:#f3f8ff; --quiet:#9bacc2;
+  --edge:#577795; --blue:#258dff; --aqua:#29f1fa; --violet:#c0a1ff;
+  --gap:clamp(7px,1.95vh,19px); --pad:clamp(12px,1.6vw,28px);
+  --bar:clamp(42px,8.6vh,68px); --base:clamp(14px,1.72vw,21px); --radius:clamp(9px,1.02vw,16px);
+  font:500 var(--base)/1.45 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,"Hiragino Sans","Noto Sans JP","Noto Sans CJK JP",sans-serif;
+  color:var(--white); background:var(--night); -webkit-text-size-adjust:100%; text-size-adjust:100%;
+}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,ol{margin:0}
+body{min-width:280px;min-height:100vh;background:radial-gradient(100% 80% at 50% 43%,#0a1625 0%,#050d18 73%)}
+button,textarea{font:inherit;color:inherit;background:none;border:none;padding:0}
+button,summary{touch-action:manipulation;cursor:pointer;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+button{display:inline-flex;align-items:center;justify-content:center;gap:.6em;min-width:0;font-weight:600;white-space:nowrap;transition:background-color .14s,border-color .14s,transform .12s}
+button:active:not(:disabled){transform:scale(.978)}
+button:focus-visible,summary:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid #5dbbff;outline-offset:2px}
+button:disabled{cursor:default;color:#9aacbf;border-color:#395069}
+button.icon:disabled{color:#a8bacf}
+button svg,.legend svg{width:1.42em;height:1.42em;flex:none;display:block;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+[hidden]{display:none!important}
+.sprites{position:absolute;width:0;height:0;overflow:hidden}
+.shell{max-width:1410px;margin:auto;padding-left:calc(var(--pad) + env(safe-area-inset-left,0px));padding-right:calc(var(--pad) + env(safe-area-inset-right,0px))}
+.console{
+  height:100vh;height:100dvh;min-height:310px;max-height:1000px;
+  padding-top:max(2px,env(safe-area-inset-top,0px));padding-bottom:max(7px,env(safe-area-inset-bottom,0px));
+  display:flex;flex-direction:column;gap:var(--gap)
+}
+header,.output,.bar,.foot,.between,.brand,.iconset,.metrics,.indicator,.counters{display:flex;align-items:center}
+header,.between,.foot,.metrics{justify-content:space-between}
+header{height:clamp(36px,6.85vh,68px);flex:none;padding:0 .12em 0 .42em}
+.brand{gap:.42em;font:750 clamp(23px,3.12vw,42px)/1 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;letter-spacing:-.045em}
+.brand svg{width:1.2em;height:.94em}
+.icon{width:clamp(41px,5.2vw,69px);height:100%;min-height:36px;border-radius:8px;font-size:1em}
+.iconset{height:100%;gap:.12em}
+header .icon{font-size:1.1em;color:#c0d1e7}
+#sound{color:var(--blue)}
+.output,.view,.control,.counter{border:1px solid var(--edge);border-radius:var(--radius)}
+.output{flex:none;position:relative;height:var(--bar);background:linear-gradient(105deg,#0c1929,#0b1421);padding:0 .2em 0 1.1em;gap:.22em;border-color:#547798}
+.output:before{content:"";width:2px;border-radius:4px;height:55%;background:#2998ff;box-shadow:0 0 7px #006eff;flex:none;margin-right:.5em}
+.output:has(textarea:not(:placeholder-shown)):before{display:none}
+textarea{display:block;min-width:0;flex:1;resize:none;border-radius:4px;line-height:1.43;font-size:max(16px,1.04em);font-weight:500;height:1.43em;white-space:pre;overflow:auto;scrollbar-width:none;letter-spacing:.035em}
+textarea::-webkit-scrollbar{display:none}
+textarea::placeholder{color:var(--quiet);letter-spacing:.02em}
+.output i{width:1px;height:59%;background:#66829f}
+.view{position:relative;isolation:isolate;overflow:hidden;flex:1;min-height:0;background-color:#060f1d;
+  background-image:radial-gradient(circle,rgba(48,134,216,.52) .84px,transparent 1px),radial-gradient(ellipse at 50% 40%,#0a1b30 0,transparent 77%);
+  background-size:clamp(11px,1.32vw,19px) clamp(11px,1.32vw,19px),100% 100%;background-position:center center;border-color:#537b9e}
+.view.live{background:#030914}
+#camera,#overlay,#example,.focus,.curtain{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#camera{object-fit:contain;opacity:0;background:#030914} /* 背面映像は反転しない */
+.live #camera{opacity:1}
+#overlay{z-index:2}
+#example{overflow:visible}
+.focus{inset:13% 1.7% 11%;width:auto;height:auto;opacity:.92;filter:drop-shadow(0 0 4px #118bff);--tick:clamp(11px,2vw,28px)}
+.focus i{position:absolute;width:var(--tick);height:var(--tick);border:solid #11d9ff;border-width:2px 0 0 2px;border-radius:3px 0 0 0}
+.focus i:nth-child(2){right:0;transform:rotate(90deg)}
+.focus i:nth-child(3){bottom:0;transform:rotate(-90deg)}
+.focus i:nth-child(4){right:0;bottom:0;transform:rotate(180deg)}
+.metrics,.instruction{position:absolute;left:0;right:0;z-index:4;pointer-events:none;text-shadow:0 1px 5px #020913;color:#dcecff;font-size:clamp(12px,1.37vw,18px);letter-spacing:.025em}
+.metrics{top:0;padding:.56em 1.15em;gap:6px}
+.indicator{gap:.55em;white-space:nowrap;min-width:0}
+.dot{height:.78em;width:.78em;background:#92b6d8;border-radius:100%;flex:none}
+[data-state=ok] .dot{background:#4debd1;box-shadow:0 0 9px #20f9e399}
+[data-state=wait] .dot{background:#ffc571}
+[data-state=error] .dot{background:#ff808c}
+.numbers{font-variant-numeric:tabular-nums;display:flex;align-items:center;gap:1.55em;white-space:nowrap}
+.numbers b{font-weight:550}
+#skip{color:#ffd58a;font-size:.92em}
+.instruction{bottom:0;text-align:center;color:#f2f7ff;font-weight:550;line-height:1.5;padding:.45em .75em .55em}
+.live .metrics{background:linear-gradient(#030813e6,#03081399,transparent);padding-bottom:1.15em}
+.live .instruction{background:linear-gradient(transparent,#020818d9 35%);padding-top:1.3em}
+#message.error{color:#ffd6d9;background:#1f0c17e8;padding:.5em .75em;white-space:normal}
+.curtain{display:grid;place-content:center;justify-items:center;z-index:3;background:#061020c9;gap:.4em;text-align:center;padding:1em}
+#count{font-size:clamp(42px,14vh,132px);line-height:1.08;font-variant-numeric:tabular-nums;letter-spacing:-.05em;text-shadow:0 0 25px #008dff}
+#waitText{font-weight:600}
+.spinner{width:2em;height:2em;border:3px solid #1d497a;border-top-color:#57c8ff;border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#progress{position:absolute;bottom:0;left:0;z-index:5;width:100%;height:3px;background:#263d56}
+#progress i{display:block;height:100%;transform-origin:left;background:#46e8fb;transform:scaleX(0)}
+.bar{display:grid;grid-template-columns:1.47fr 1fr 1.45fr;gap:clamp(8px,1.32vw,19px);flex:none}
+.control{height:var(--bar);background:#0a1421bd;border-color:#7899b9;padding:0 .9em;letter-spacing:.03em}
+#choose{justify-content:flex-start;padding-left:1.22em}
+#choose span{overflow:hidden;text-overflow:ellipsis}
+#choose .arrow{margin-left:auto;height:1.15em;width:1.15em;stroke-width:2.2}
+.primary{color:#fff;background:linear-gradient(180deg,#1984ff,#0765ef);border-color:#62b0ff;box-shadow:inset 0 1px 0 #ffffff30,0 3px 12px #0077ff12}
+#start{font-size:1.09em;letter-spacing:.08em;font-weight:700}
+#start svg{fill:currentColor;stroke-width:1.1;width:1.15em;height:1.15em}
+#start.stopping{background:#2e1927;border-color:#a85c71;color:#ffb6bb}
+.foot{border-top:1px solid #455f7a;padding-top:calc(.72 * var(--gap));flex:none;font-size:clamp(13px,1.55vw,19px);min-height:0}
+.counters{gap:clamp(9px,1.5vw,20px)}
+.counter{height:clamp(35px,6.25vh,50px);border-radius:calc(.88 * var(--radius));border-color:#779ab9;padding:0 1.15em;gap:.7em;font-weight:500}
+.counter b{font-weight:650;min-width:.7em;font-variant-numeric:tabular-nums}
+.counter svg{width:1.18em;height:1.18em}
+#toggle{padding:0 .4em;height:clamp(35px,6.25vh,50px);font-weight:550}
+#toggle .arrow{width:1.1em;transition:transform .22s}
+#toggle[aria-expanded=true] .arrow{transform:rotate(180deg)}
+#log{padding:1em 0 max(1.2em,env(safe-area-inset-bottom));font-size:clamp(13px,1.4vw,17px)}
+#log .between{gap:.7em;flex-wrap:wrap;margin-bottom:.8em}
+#log h2{font-size:1.15em}
+#log .control,dialog .control{font-size:1em;height:42px}
+#log .sub{font-size:.9em;color:#a8bfd8;margin:.4em 0}
+.history{overflow:auto;max-height:48vh;border:1px solid #2f465e;border-radius:12px}
+table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-variant-numeric:tabular-nums}
+th,td{font-weight:500;border-bottom:1px solid #253750;padding:.6em 1em}
+th{color:#aac5df;background:#101f32;position:sticky;top:0}
+td:last-child,th:last-child{text-align:right}
+tbody tr:last-child td{border:none}
+td.empty{text-align:center;padding:2em .3em;color:var(--quiet)}
+dialog{margin:auto;background:#0c192a;color:#eef6ff;width:min(470px,94vw);border-radius:17px;border:1px solid #466987;padding:0;box-shadow:0 18px 80px #0009;max-height:86vh;max-height:86dvh;overflow:auto;font-size:15px;line-height:1.65;overscroll-behavior:contain}
+dialog::backdrop{background:#000817b8;backdrop-filter:blur(6px)}
+dialog .between{position:sticky;top:0;background:#0c192aff;padding:12px 8px 9px 20px;border-bottom:1px solid #253b54;z-index:2}
+dialog .between .icon{width:42px;height:36px}
+dialog h2{font-size:18px}
+dialog h3{font-size:15px;margin:16px 0 6px}
+dialog section{padding:16px 20px 20px}
+dialog p,dialog li{color:#cbdbed}
+dialog ol{padding-left:1.4em}
+dialog li+li{margin-top:8px}
+dialog strong,dialog b{color:#f6fbff}
+dialog .small{font-size:13px;color:#9fb5cf;margin-top:12px}
+dialog .control{width:100%;margin-top:12px}
+dialog .danger{color:#ffb6bb;border-color:#aa5568}
+dialog .option{display:flex;width:100%;font-weight:500;justify-content:space-between;text-align:left;min-height:46px;border-bottom:1px solid #263952;white-space:normal;padding:8px 4px}
+.option span{overflow-wrap:anywhere}
+.option[aria-pressed=true]{color:#60bdff;font-weight:650}
+.option[aria-pressed=false] svg{opacity:0}
+.check{display:flex;gap:9px;align-items:center;margin-top:18px}
+.check input{accent-color:#177bff;width:19px;height:19px}
+.swatch{display:inline-block;width:.65em;height:.65em;border-radius:50%;margin-right:.32em}
+#cameraError{color:#ffb6bb}
+#fallbackText{white-space:pre-wrap;overflow-wrap:anywhere;width:100%;height:150px;font:14px/1.4 monospace;border:1px solid #567592;padding:9px}
+.toast{position:fixed;z-index:9;pointer-events:none;left:50%;bottom:max(15px,env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:94vw;font-size:14px;padding:.65em 1.2em;border:1px solid #597fa8;border-radius:12px;background:#10253bf7;color:white;box-shadow:0 5px 25px #0008;text-align:center}
+@media(hover:hover){
+  .icon:hover:not(:disabled),#toggle:hover,.option:hover{background:#16263b}
+  .control:not(.primary):hover:not(:disabled),.counter:hover{border-color:#b3d9ff;background-color:#11233a}
+  .primary:hover{filter:brightness(1.1)}
+}
+@media(max-height:520px) and (orientation:landscape){
+  :root{--base:clamp(13px,1.72vw,16px);--gap:clamp(5px,1.7vh,9px);--bar:clamp(38px,10.25vh,47px)}
+  header{height:clamp(31px,8.6vh,40px)}
+  .console{padding-bottom:max(5px,env(safe-area-inset-bottom,0px))}
+  .metrics{padding:.38em .95em}
+  .instruction{padding:.24em .45em .39em}
+  .foot{padding-top:calc(.50 * var(--gap))}
+  .focus{inset:14% 1.7% 13%}
+  .bar{gap:1.3vw}
+  .control{padding:0 .52em}
+  #choose{padding-left:.86em}
+  .icon{min-height:32px}
+  .live .instruction{padding-top:.84em}
+}
+@media(max-height:355px) and (orientation:landscape){
+  :root{--gap:4px;--bar:36px}
+  .console{min-height:275px}
+  .brand{font-size:20px}
+  .metrics,.instruction{font-size:11px}
+  .counter,#toggle{height:32px}
+  .foot{padding-top:3px}
+}
+@media(max-width:610px){
+  .instruction,.metrics{font-size:11px}
+  .numbers{gap:.85em}
+  .counter{padding:0 .75em;gap:.47em}
+  .control{gap:.4em}
+  button svg{width:1.28em;height:1.28em}
+  .output{padding-left:.75em}
+  .bar{grid-template-columns:1.55fr 1fr 1.23fr}
+  th,td{padding:.68em .52em}
+}
+@media(orientation:portrait){
+  :root{--base:15px;--gap:13px;--bar:50px;--radius:12px;--pad:clamp(13px,4vw,24px)}
+  .console{min-height:544px;max-height:1080px;padding-top:max(6px,env(safe-area-inset-top));padding-bottom:max(14px,env(safe-area-inset-bottom))}
+  header{height:42px;padding:0}
+  .brand{font-size:26px}
+  header .icon{font-size:18px}
+  .icon{width:39px}
+  .output{height:82px;align-items:flex-start;padding-block:12px}
+  .output:before{height:23px}
+  textarea{height:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+  textarea::placeholder{font-size:14px}
+  .output .icon{height:32px;min-height:25px}
+  .output i{height:23px;margin-top:4px}
+  .bar{grid-template-columns:1fr 1.4fr;gap:11px}
+  #choose{grid-column:span 2}
+  .counter,#toggle{height:40px}
+  .metrics{padding:.97em .84em}
+  .focus{inset:13% 4% 16%}
+  .instruction{font-size:13px;padding:1em 1.25em;line-height:1.7;text-wrap:balance}
+  .counters{gap:7px}
+  .foot{font-size:clamp(11px,3.25vw,14px);padding-top:10px}
+  #toggle{gap:.4em;padding-inline:.15em}
+  .numbers{gap:.7em}
+  #skip{position:absolute;top:2.85em;right:1em}
+  .live .metrics{padding-bottom:2.8em}
+  .view{background-size:13px 13px,100% 100%}
+}
+@media(max-width:365px){
+  .counter{padding:0 .51em}
+  .metrics{letter-spacing:0}
+  #toggle svg:first-child{display:none}
+  .output .icon{width:31px}
+  .output{padding-left:.5em}
+  .bar{gap:8px}
+  .instruction{font-size:12px}
+}
+@media(orientation:portrait) and (max-height:680px){
+  :root{--gap:8px;--bar:44px}
+  .output{height:63px;padding-block:7px}
+  .instruction{padding:.5em .8em;line-height:1.5}
+  .focus{inset:14% 3.6% 21%}
+  .foot{padding-top:6px}
+}
+@media(max-height:520px) and (orientation:landscape){
+  dialog{max-height:93dvh;line-height:1.47}
+  dialog .between{padding:5px 8px 5px 20px}
+  dialog section{padding-block:6px 12px}
+  dialog .option{min-height:39px}
+  dialog .small{margin-top:7px}
+  dialog .control{margin-top:7px}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<svg class="sprites" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M3 9h4l6-6v18l-6-6H3zM17 8a5.6 5.6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9a3 3 0 1 1 4.5 2.6C12.5 12.2 12 12.8 12 14m0 3h.01"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="7.6" y="6.5" width="12.9" height="15" rx="2"/><path d="M4 17a2 2 0 0 1-1-1.8V4.6a2 2 0 0 1 2-2h9.1a2 2 0 0 1 1.95 1.2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V4a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 4v2M5 6l1.1 13.5A1.8 1.8 0 0 0 8 21h8a1.8 1.8 0 0 0 1.9-1.5L19 6m-9.3 4 .35 7m4.25-7-.35 7"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="1.5" y="5.5" width="14.5" height="13" rx="2.1"/><path d="m16 10 6.5-4v12L16 14z"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.15"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M4.8 3.75q0-2.05 1.9-1l14 8q2.1 1.25 0 2.5l-14 8q-1.9 1.05-1.9-1z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></symbol>
+  <symbol id="i-log" viewBox="0 0 24 24"><path d="M8 5h13M8 12h13M8 19h13"/><path stroke-width="3" d="M3 5h.01M3 12h.01M3 19h.01"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+</svg>
+<main class="shell">
+  <div class="console">
+    <header>
+      <h1 class="brand"><svg aria-hidden="true" viewBox="0 0 40 32"><defs><linearGradient id="ink" x2=".8" y2="1"><stop stop-color="#3fa7ff"/><stop offset="1" stop-color="#0867f9"/></linearGradient></defs><path d="M4 27 11 15M16 27 30 4M29 27l7-12" fill="none" stroke="url(#ink)" stroke-width="6.3" stroke-linecap="round"/></svg>Airtype</h1>
+      <div class="iconset">
+        <button id="sound" class="icon" aria-label="通知音の確認" title="通知音の確認"><svg><use href="#i-sound"/></svg></button>
+        <button id="help" class="icon" aria-label="使い方" title="使い方"><svg><use href="#i-help"/></svg></button>
+      </div>
+    </header>
+    <div class="output">
+      <textarea id="output" rows="1" readonly inputmode="none" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="入力した文字" placeholder="入力した文字がここに表示されます"></textarea>
+      <button id="copy" class="icon" aria-label="入力をコピー" title="入力をコピー"><svg><use href="#i-copy"/></svg></button>
+      <i></i>
+      <button id="clear" class="icon" aria-label="入力を消去" title="入力を消去"><svg><use href="#i-trash"/></svg></button>
+    </div>
+    <div class="view" id="view" role="region" aria-label="カメラとキーボード">
+      <video id="camera" muted autoplay playsinline webkit-playsinline disablepictureinpicture aria-hidden="true"></video>
+      <canvas id="example" role="img" aria-label="手の置き方の見本。左手をASDF、右手をJKLとセミコロンの位置に置きます"></canvas>
+      <div class="focus" id="focusFrame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <canvas id="overlay" hidden aria-label="指の追跡と調整済みのキー配置"></canvas>
+      <div class="metrics">
+        <div class="indicator" id="indicator"><i class="dot"></i><span id="status" role="status">カメラ待機中</span></div>
+        <div class="numbers">
+          <span id="skip" hidden>1フレームおき</span>
+          <span><b id="fps">—</b> fps</span>
+          <span><b id="ms">—</b> ms</span>
+          <span><b id="total">0</b> 打鍵</span>
+        </div>
+      </div>
+      <div class="curtain" id="curtain" hidden>
+        <b id="count"></b><i class="spinner" id="spin" hidden></i><span id="waitText"></span>
+      </div>
+      <p class="instruction" id="message" aria-live="polite">スマホを横向きにして、背面カメラを机に向けてください</p>
+      <div id="progress" hidden><i></i></div>
+    </div>
+    <div class="bar">
+      <button class="control" id="choose" aria-label="カメラを選択" aria-haspopup="dialog"><svg><use href="#i-video"/></svg><span id="lens">背面カメラ（自動）</span><svg class="arrow"><use href="#i-down"/></svg></button>
+      <button class="control" id="reset" aria-label="再調整（再キャリブレーション）" title="再キャリブレーション"><svg><use href="#i-target"/></svg>再調整</button>
+      <button class="control primary" id="start"><svg><use id="startIcon" href="#i-play"/></svg><span id="startLabel">開始</span></button>
+    </div>
+    <div class="foot">
+      <div class="counters">
+        <button class="counter" id="falseKey">誤検出 <b id="nFalse">0</b><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button class="counter" id="missed">取りこぼし <b id="nMiss">0</b><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+      </div>
+      <button id="toggle" aria-controls="log" aria-expanded="false"><svg><use href="#i-log"/></svg>打鍵ログ<svg class="arrow"><use href="#i-down"/></svg></button>
+    </div>
+  </div>
+  <section id="log" hidden aria-label="直近の打鍵ログ">
+    <div class="between">
+      <h2 id="logTitle">直近の打鍵</h2>
+      <button class="control" id="copyJSON"><svg><use href="#i-copy"/></svg>JSONをコピー</button>
+    </div>
+    <div class="history">
+      <table>
+        <thead><tr><th>時刻</th><th>指</th><th>キー</th><th>距離</th></tr></thead>
+        <tbody id="entries"></tbody>
+      </table>
+    </div>
+    <p class="sub">距離はホームからの移動量です。指の間隔を1とします。コピーには打鍵履歴と各カウンターの値が含まれます。</p>
+  </section>
+</main>
+<dialog id="dialog" aria-labelledby="dialogTitle">
+  <div class="between"><h2 id="dialogTitle"></h2><button class="icon" id="closeDialog" aria-label="閉じる"><svg><use href="#i-close"/></svg></button></div>
+  <section id="helpPanel" hidden>
+    <ol>
+      <li>初回は<b>「背面カメラ（自動）」</b>からカメラを許可し、必要なら超広角を選びます。スピーカーのボタンで通知音を試せます。</li>
+      <li>横向きで<b>「開始」</b>を押し、5秒の間にスタンドへ。背面カメラを自分の方へ向け、机と両手が斜め上から映るようにします。</li>
+      <li>左手の小指から<b> A S D F</b>、右手の人差し指から<b> J K L ;</b> に置きます。両人差し指の間を約3キー分空け、親指を含む10本の指先を1秒静止します。</li>
+      <li><b>高い音が2回</b>鳴ったら、指を軽く上げて机をたたき、毎回ホームに戻します。スマホを動かしたら「再調整」を押します。</li>
+    </ol>
+    <h3>指の役割</h3>
+    <p><i class="swatch" style="background:var(--aqua)"></i>左親指で1文字削除<br><i class="swatch" style="background:var(--violet)"></i>右親指でスペース</p>
+    <p class="small">小文字の a〜z と空白のみを入力できます。「;」は右小指の目印です。図は打つ人の向きで、映像は反転しません。入力先はこのページ内です。</p>
+    <h3>うまく反応しないとき</h3>
+    <p>光源に背を向けず、手元を明るくしてください。指が重なる場合はカメラを少し高くします。手を見失ったら、もう一度ホームに置きます。</p>
+    <p class="small">「誤検出」「取りこぼし」は手動で1件ずつ加算します。停止後も入力と履歴は残り、ページの再読み込みで消えます。</p>
+    <p class="small">開始時に検出用のプログラムとモデルを取得します。映像はこの端末で処理し、録画も送信もしません。マイクは使用しません。</p>
+  </section>
+  <section id="audioPanel" hidden>
+    <p>画面を見ずに状態を確認できます。端末の音量を上げてください。</p>
+    <button class="control" data-test-sound="ready">高音2回　調整完了</button>
+    <button class="control" data-test-sound="failed">低音1回　調整失敗</button>
+    <button class="control" data-test-sound="lost">低音2回　両手を見失いました</button>
+    <button class="control" data-test-sound="keys">クリック音　上段・中段・下段</button>
+    <label class="check"><input type="checkbox" id="voice">日本語で状態を読み上げる</label>
+    <p id="audioNote" class="small">端末内の日本語音声を使用します。</p>
+  </section>
+  <section id="cameraPanel" hidden>
+    <div id="devices"></div>
+    <p id="cameraNote" class="small">初回は開始前にカメラを許可すると、レンズの名前を確認できます。</p>
+    <button class="control primary" id="permit">許可してカメラを確認</button>
+    <p id="cameraError" role="alert" hidden></p>
+    <p class="small">確認時だけカメラを起動し、すぐに停止します。超広角はブラウザがレンズを個別に表示できる場合に選べます。</p>
+  </section>
+  <section id="clearPanel" hidden>
+    <p>入力した文字をすべて消去します。打鍵ログとカウンターは残ります。</p>
+    <button class="control danger" id="confirmClear">入力を消去</button>
+  </section>
+  <section id="copyPanel" hidden>
+    <p>自動コピーが許可されていません。下の内容を選択してコピーしてください。</p>
+    <textarea id="fallbackText" readonly aria-label="手動コピー用テキスト"></textarea>
+  </section>
+</dialog>
+<div id="toast" role="status" class="toast" hidden></div>
+<noscript>このページではJavaScriptを有効にしてください。</noscript>
+<script id="tracking">
+'use strict';
+// 座標は全て実映像のピクセル。xとyを正規化したまま距離を求めると縦横比で歪む。
+const SIDES = ['Left','Right'];
+const TIP = [4,8,12,16,20];
+const NAMES = ['親指','人差し指','中指','薬指','小指'];
+const splitTip = id => [id[0]==='L'?'Left':'Right',Number(id.slice(1))];
+const fingerId = (side,i) => side[0]+i;
+const fingerName = (side,i) => (side==='Left'?'左':'右')+NAMES[TIP.indexOf(i)];
+const dist = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
+const diff = (a,b) => ({x:a.x-b.x,y:a.y-b.y});
+const add = (a,b) => ({x:a.x+b.x,y:a.y+b.y});
+const scale = (a,k) => ({x:a.x*k,y:a.y*k});
+const dot = (a,b) => a.x*b.x+a.y*b.y;
+const unit = v => scale(v,1/(Math.hypot(v.x,v.y)||1));
+const clamp = (n,lo,hi) => Math.min(hi,Math.max(lo,n));
+const round3 = n => Math.round(n*1000)/1000;
+const averagePitch = hand => (dist(hand[8],hand[12])+dist(hand[12],hand[16])+dist(hand[16],hand[20]))/3;
+const inside = (p,w,h) => p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=w&&p.y>=0&&p.y<=h;
+
+// ラベルは非反転のHand Landmarker Tasksの解剖学的な左右。配列順、画面の位置には依存しない。
+// 同一ラベルが重複した場合は、その側の入力を保留して指の取り違えを防ぐ。
+function readHands(result,w,h){
+  const sides={},seen=new Set();
+  const labels=result?.handedness || result?.handednesses || [];
+  for(const [j,list] of (result?.landmarks||[]).entries()){
+    const label=labels[j]?.[0], side=label?.categoryName;
+    if(!SIDES.includes(side)||!(label.score>=CONFIG.labelConfidence)||list?.length!==21)continue;
+    if(seen.has(side)){delete sides[side];continue}
+    seen.add(side);
+    const points=Array.from(list,p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)
+      ? {x:p.x*w,y:p.y*h} : null);
+    if(!points[0]||!TIP.some(i=>inside(points[i],w,h)))continue;
+    sides[side]=points;
+  }
+  return sides;
+}
+
+// 文字は1つの指にだけ所属。列内の順序は上段、中段、下段。
+// セミコロンはアンカーの目印専用。右人差し指にMを含め、全26文字を割り当てる。
+const COLUMNS = [
+  ['L20','qaz',0],['L16','wsx',0],['L12','edc',0],['L8','rfv',0],['L8','tgb',1],
+  ['R8','yhn',-1],['R8','ujm',0],['R12','ik',0],['R16','ol',0],['R20','p;',0]
+];
+function basis(anchors){
+  // ホームに置いた指の順で、打つ人から見た右方向を求める。反対側から撮ると軸は約180度回る。
+  const a=unit(diff(anchors.L8,anchors.L20)), b=unit(diff(anchors.R20,anchors.R8));
+  if(dot(a,b)<.25)return null;
+  const x=unit(add(a,b)), y={x:-x.y,y:x.x};
+  return {x,y};
+}
+function buildKeyboard(anchors){
+  const pitch={};
+  for(const side of SIDES){
+    const hand=[];
+    for(const i of TIP)hand[i]=anchors[fingerId(side,i)];
+    pitch[side]=averagePitch(hand);
+  }
+  const axes=basis(anchors);
+  if(!axes)return null;
+  const gap=dot(diff(anchors.R8,anchors.L8),axes.x);
+  const keys=[],byFinger={};
+  function insert(id,key,row,dx,dy){
+    const [side]=splitTip(id), p=pitch[side];
+    const pos=add(anchors[id],add(scale(axes.x,dx*p),scale(axes.y,dy*p)));
+    const item={id,key,row,side,pitch:p,pos};
+    keys.push(item);
+    if(key!==';')(byFinger[id]??=[]).push(item);
+  }
+  for(const [id,letters,col] of COLUMNS){
+    // 人差し指同士の間隔が狭いときは、中央の2列だけを間に収める。
+    const [side]=splitTip(id);
+    const inner=col*Math.min(1,gap/(3*pitch[side]));
+    for(let j=0;j<letters.length;j++){
+      const row=j-1;
+      insert(id,letters[j],row,inner+row*CONFIG.stagger,row*CONFIG.rowPitch*(row<0?CONFIG.farRow:1));
+    }
+  }
+  insert('L4','Backspace',2,0,0);
+  insert('R4','Space',2,0,0);
+  return {anchors,axes,pitch,keys,byFinger};
+}
+function describeHands(hands,w,h){
+  if(!hands.Left||!hands.Right)return {issue:'両手とすべての指先を映してください'};
+  const anchors={},pitch={};
+  for(const side of SIDES){
+    const hand=hands[side];
+    for(const i of TIP){
+      if(!inside(hand[i],w,h))return {issue:'指先が画面に収まるようにしてください'};
+      anchors[fingerId(side,i)]=hand[i];
+    }
+    const p=pitch[side]=averagePitch(hand);
+    if(p<Math.max(w,h)*CONFIG.minPitchRatio)return {issue:'カメラを手元に近づけてください'};
+    for(let a=0;a<TIP.length;a++){
+      for(let b=0;b<a;b++){
+        if(dist(hand[TIP[a]],hand[TIP[b]])<p*CONFIG.fingerSeparation)
+          return {issue:'指先が重ならないように少し広げてください'};
+      }
+    }
+    if(dist(hand[8],hand[20])<p*1.98)return {issue:'4本の指をホームに並べてください'};
+  }
+  const axes=basis(anchors);
+  if(!axes)return {issue:'両手の指先を同じ向きに並べてください'};
+  if(dot(diff(anchors.R8,anchors.L8),axes.x)<1.55*(pitch.Left+pitch.Right)/2)
+    return {issue:'左右の人差し指の間を3キー分ほど空けてください'};
+  return {anchors,pitch};
+}
+class Calibration{
+  constructor(){this.clear()}
+  clear(){
+    this.start=null;this.progress=0;this.sampleCount=0;this.issue='';
+    this.stillTime=0;this.lastT=null;this.issueSince=null;
+    this.smooth=null;this.prev=null;this.first=null;this.pitch=null;this.mean={};
+  }
+  push(hands,w,h,t){
+    const frame=describeHands(hands,w,h);
+    if(frame.issue){
+      // v0.2: 一過性の issue（ラベルのちらつき、指先のはみ出し等）では進捗を消さない。
+      // 猶予を超えて続いた場合だけリセットする。猶予中は静止累積を進めない。
+      this.issue=frame.issue;
+      if(this.issueSince===null)this.issueSince=t;
+      this.lastT=null;
+      if(t-this.issueSince>CONFIG.calibrateGraceMs){this.clear();this.issue=frame.issue}
+      return null;
+    }
+    this.issue='';this.issueSince=null;
+    const raw=frame.anchors, ids=Object.keys(raw);
+    // v0.2: 指先ジッタを抑えるため、静止判定と平均には指数平滑した座標を使う。
+    const now={};
+    for(const id of ids){
+      const s=this.smooth?.[id];
+      now[id]=s?add(s,scale(diff(raw[id],s),.5)):{x:raw[id].x,y:raw[id].y};
+    }
+    this.smooth=now;
+    // v0.2: フレーム間隔の大きさ自体は「動いた」理由にしない。リセットは移動量だけ。
+    const moved=this.start===null ||
+      ids.some(id=>{
+        const p=this.pitch[splitTip(id)[0]];
+        return dist(now[id],this.prev[id])>CONFIG.stillFrame*p ||
+               dist(now[id],this.first[id])>CONFIG.stillDrift*p;
+      });
+    if(moved){
+      this.start=t;this.first=now;this.pitch=frame.pitch;
+      this.sampleCount=0;this.stillTime=0;this.mean={};this.lastT=null;
+    }
+    // v0.2: 静止時間は累積で数える。1フレームの加算は上限でキャップする。
+    if(this.lastT!==null){
+      const dt=t-this.lastT;
+      if(dt>0)this.stillTime+=Math.min(dt,CONFIG.calibrateGapMs);
+    }
+    this.lastT=t;
+    this.sampleCount++; this.prev=now;
+    for(const id of ids){
+      const old=this.mean[id]||now[id];
+      this.mean[id]=add(old,scale(diff(now[id],old),1/this.sampleCount));
+    }
+    this.progress=Math.min(1,this.stillTime/CONFIG.stillMs,this.sampleCount/CONFIG.minStillFrames);
+    if(this.progress>=1)return buildKeyboard(this.mean);
+    return null;
+  }
+}
+
+// 1本ずつ独立した状態機械。下降開始→最大速度を追跡→急減速/反転→復帰待ち。
+// 速度は常に映像内の下方向が正。キーの上下方向とカメラの上下方向を分離する。
+class FingerTap{
+  constructor(){this.lastHit=-Infinity;this.interrupt()}
+  interrupt(){this.prev=null;this.peak=null;this.armed=false;this.rested=false;this.returned=false}
+  step(point,t,kbd,id){
+    const [side,tip]=splitTip(id),pitch=kbd.pitch[side],home=kbd.anchors[id];
+    const near=dist(point,home)/pitch<=(tip===4?CONFIG.thumbHomeRadius:CONFIG.homeRadius);
+    const old=this.prev,dt=t-this.prevTime;
+    if(!old||dt<=0||dt>CONFIG.maxGapMs||dist(point,old)>CONFIG.maxStep*pitch){
+      this.interrupt();this.prev=point;this.prevTime=t;
+      this.rested=near;return null;
+    }
+    const speed=(point.y-old.y)*1000/(dt*pitch);
+    this.prev=point;this.prevTime=t;
+    if(!this.armed){
+      // ロスト復帰と発火直後の沈み込みを新しいストロークにしない。
+      // ホームに戻る大きな下向き移動が終わってから再開する。
+      // 不応期のうちにホームへ戻っても、その事実を保持する。
+      if(near && speed<CONFIG.tapSpeed && (this.rested||speed<=0))this.returned=true;
+      this.rested=near;
+      if(!this.returned||t-this.lastHit<CONFIG.refractoryMs)return null;
+      this.armed=true;
+    }
+    if(this.peak && t-this.peak.start>CONFIG.peakWindowMs)this.peak=null;
+    if(!this.peak && speed>=CONFIG.tapSpeed){
+      this.peak={start:this.prevTime-dt,fromY:old.y,speed,point};return null;
+    }
+    const candidate=this.peak;
+    if(!candidate)return null;
+    candidate.speed=Math.max(candidate.speed,speed);
+    if(point.y>=candidate.point.y)candidate.point=point;
+    if(speed>candidate.speed*CONFIG.brakeRatio)return null;
+    this.peak=null;
+    // 反転を観測した時点では既に指が浮いているので、直前の最下点を採用する。
+    const contact=candidate.point;
+    if((contact.y-candidate.fromY)/pitch<CONFIG.minStroke)return null;
+    let chosen=null,best=Infinity;
+    for(const key of kbd.byFinger[id]){
+      const d=dist(contact,key.pos)/pitch;
+      if(d<best){chosen=key;best=d}
+    }
+    if(!chosen||best>(tip===4?CONFIG.thumbReach:CONFIG.maxKeyDistance))return null;
+    this.armed=false;this.rested=near;this.returned=near&&speed<=0;this.lastHit=t;
+    const delta=diff(contact,home);
+    return {id,finger:fingerName(side,tip),key:chosen.key,row:chosen.row,
+      distance:round3(dist(contact,home)/pitch),
+      dx:round3(dot(delta,kbd.axes.x)/pitch),dy:round3(dot(delta,kbd.axes.y)/pitch)};
+  }
+}
+class TypingEngine{
+  constructor(){this.reset()}
+  reset(){
+    this.calibration=new Calibration();this.keyboard=null;this.taps={};
+    for(const side of SIDES)for(const i of TIP)this.taps[fingerId(side,i)]=new FingerTap();
+  }
+  update(hands,w,h,t){
+    if(!this.keyboard){
+      this.keyboard=this.calibration.push(hands,w,h,t);
+      if(!this.keyboard)return [];
+    }
+    const hits=[];
+    for(const side of SIDES){
+      const points=hands[side],p=this.keyboard.pitch[side];
+      const hidden=new Set();
+      if(points){
+        // 指が重なっている間は、その2本だけを休止する。遮蔽解除を下降扱いにしない。
+        for(const i of TIP)for(const j of TIP){
+          if(j>=i||!points[i]||!points[j])continue;
+          if(dist(points[i],points[j])<p*CONFIG.overlap){hidden.add(i);hidden.add(j)}
+        }
+      }
+      for(const i of TIP){
+        const id=fingerId(side,i),tap=this.taps[id],tip=points?.[i];
+        if(!inside(tip,w,h)||hidden.has(i)){tap.interrupt(); continue}
+        const hit=tap.step(tip,t,this.keyboard,id);
+        if(hit)hits.push(hit);
+      }
+    }
+    return hits;
+  }
+}
+</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const UI={video:$('camera'),view:$('view'),example:$('example'),overlay:$('overlay'),output:$('output')};
+const COLOR={Left:'#27eff8',Right:'#c097ff'};
+const BONES=[[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[17,0]];
+const engine=new TypingEngine();
+let lastKey=null,lastAt=0;
+let stage={w:0,h:0,dpr:1};
+const idle=UI.example.getContext('2d'),ink=UI.overlay.getContext('2d');
+const keyLayer=document.createElement('canvas'),keyInk=keyLayer.getContext('2d');
+let diagramDirty=true,highlightHot=false;
+function rounded(ctx,x,y,w,h,r){
+  r=Math.min(r,w/2,h/2);ctx.beginPath();
+  ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();
+}
+function circle(ctx,x,y,r,color){
+  ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();
+}
+function path(ctx,points){
+  ctx.beginPath();points.forEach(([x,y],i)=>{if(!i)ctx.moveTo(x,y);else ctx.lineTo(x,y)});ctx.stroke();
+}
+// 待機時だけ描く配置見本。実映像の処理中は検出結果だけを描画する。
+function drawExample(){
+  const c=idle,{w,h}=stage;
+  if(!w||!h)return;
+  c.clearRect(0,0,w,h);
+  const narrow=w<570 || h>w;
+  const top=Math.max(h*.134,Math.min(44,Math.max(24,w*.037)));
+  const bottom=Math.max(h*.113,Math.min(41,Math.max(23,w*.031)),w<475?60:0);
+  const sx=Math.min((narrow ? .914:.80)*w/1050,(h-top-bottom)/310);
+  const sy=Math.min((h-top-bottom)/396,sx*(narrow?1.48:1.13));
+  if(sx<=0||sy<=0)return;
+  const originY=top+(h-top-bottom-396*sy)*.5;
+  const m=Math.min(sx,sy), row0='QWERTYUIOP',row1='ASDFGHJKL;',row2='ZXCVBNM';
+  const X=x=>w/2+(x-840)*sx, Y=y=>originY+(y-70)*sy;
+  function cap(x,y,width,height,label,tilt=0,glow=''){
+    const bw=width*sx,bh=height*sy;
+    c.save();c.translate(X(x),Y(y));c.transform(1,0,tilt*sx/sy,1,0,0);
+    const fill=c.createLinearGradient(0,-bh/2,0,bh/2);
+    fill.addColorStop(0,glow?glow+'63':'#243c54e6');
+    fill.addColorStop(.25,glow?glow+'38':'#16273cde');
+    fill.addColorStop(.74,glow?glow+'2a':'#0d1b2ddd');
+    fill.addColorStop(1,glow?glow+'59':'#213950ef');
+    rounded(c,-bw/2,-bh/2,bw,bh,Math.max(2,12*m));
+    if(glow){c.shadowColor=glow;c.shadowBlur=18*m}
+    c.fillStyle=fill;c.fill();
+    c.strokeStyle=glow||'#83acca';c.lineWidth=Math.max(.8,(glow?2.7:1.7)*m);c.stroke();
+    if(glow)c.stroke();
+    c.shadowBlur=0;
+    if(label){
+      c.font='600 '+Math.min(42*m,Math.max(11,36*m))+'px -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif';
+      c.textAlign='center';c.textBaseline='middle';c.fillStyle='#f2f8ff';
+      c.shadowColor=glow||'#030b17';c.shadowBlur=6*m;c.fillText(label,0,2*m);
+    }
+    c.restore();
+  }
+  for(let i=0;i<10;i++){
+    cap(380+i*103.5,107,93,70,row0[i],(i-4.5)*.021);
+    cap(392+i*104.7,195,94,76,row1[i],(i-4.4)*.018,i===3?COLOR.Left:i===6?COLOR.Right:'');
+  }
+  for(let i=0;i<7;i++)cap(459+i*111,290,102,72,row2[i],(i-3.4)*.018);
+  cap(704,385,235,41,'');cap(974,385,246,41,'');
+  const digits=[
+    [[385,216],[357,272],[371,333]],
+    [[490,216],[461,249],[425,312]],
+    [[593,216],[551,254],[498,318]],
+    [[701,216],[630,273],[572,342]],
+    [[688,387],[634,401],[588,431]]
+  ];
+  for(const side of SIDES){
+    const color=COLOR[side],flip=x=>side==='Left'?x:1680-x;
+    const wrist=[X(flip(427)),Y(461)], all=digits.map((f,j)=>f.map(([x,y],n)=>[X(flip(x)+(side==='Right'&&j<4?(37-n*6):0)),Y(y)]));
+    c.save();c.lineCap='round';c.lineJoin='round';c.strokeStyle=color;
+    c.shadowColor=color;c.shadowBlur=13*m;c.lineWidth=Math.max(1.1,2.55*m);
+    for(const finger of all)path(c,[wrist,...finger.slice().reverse()]);
+    const tail=c.createLinearGradient(0,wrist[1],0,h);
+    tail.addColorStop(0,color);tail.addColorStop(1,narrow?color+'00':color+'ae');
+    c.strokeStyle=tail;
+    path(c,[wrist,[X(flip(427-Math.min(84,(h-wrist[1])*.37/sy))),h]]);
+    for(const finger of all)for(const [i,[x,y]] of finger.entries()){
+      c.shadowBlur=(i===0?18:11)*m;
+      circle(c,x,y,Math.max(i===0?2.1:1.5,(i===0?7:5.5)*m),color);
+      circle(c,x,y,Math.max(i===0?1.7:1.1,(i===0?6.1:4.8)*m),'#f6fdff');
+    }
+    circle(c,...wrist,Math.max(2.5,8*m),'#fff');c.restore();
+  }
+}
+function resizeStage(){
+  const w=UI.view.clientWidth,h=UI.view.clientHeight,dpr=Math.min(3,window.devicePixelRatio||1);
+  if(!w||!h)return;
+  stage={w,h,dpr};
+  for(const [canvas,ctx] of [[UI.example,idle],[UI.overlay,ink],[keyLayer,keyInk]]){
+    canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  diagramDirty=true;drawExample();
+}
+function videoRect(w,h){
+  const ratio=Math.min(stage.w/w,stage.h/h),vw=w*ratio,vh=h*ratio;
+  return {x:(stage.w-vw)/2,y:(stage.h-vh)/2,w:vw,h:vh,s:ratio};
+}
+// 下半分の図はキャリブレーション後の座標を手元の座標系に投影し、全体を収めて表示。
+// 当たり判定は縮小前の実座標。動画・骨格・指先のマーカーにはこの変換をかけない。
+function drawDiagram(kbd,rect,hot){
+  const c=keyInk;
+  c.clearRect(0,0,stage.w,stage.h);
+  const origin=kbd.anchors.L8, positions=[];
+  const avg=(kbd.pitch.Left+kbd.pitch.Right)/2;
+  for(const k of kbd.keys){
+    const v=diff(k.pos,origin);
+    positions.push({...k,x:dot(v,kbd.axes.x)/avg,y:dot(v,kbd.axes.y)/avg,p:k.pitch/avg});
+  }
+  const letters=positions.filter(p=>p.row!==2);
+  const x0=Math.min(...letters.map(k=>k.x-k.p*.49));
+  const x1=Math.max(...letters.map(k=>k.x+k.p*.49));
+  const y0=Math.min(...letters.map(k=>k.y-k.p*.36));
+  const y1=Math.max(...letters.map(k=>k.y+k.p*.36));
+  const room=Math.max(28,rect.h*.50-Math.max(0,(rect.y+rect.h)-(stage.h-24)));
+  const eY=room/(y1-y0+.78);
+  const eX=Math.min((rect.w*.94)/(x1-x0),eY*1.95);
+  const gapH=Math.min(eY,eX*1.38);
+  const offsetX=rect.x+rect.w*.5-(x0+x1)*eX/2;
+  const offsetY=rect.y+rect.h*.50-y0*gapH;
+  const drawOne=(k,x,y,bw,bh,txt)=>{
+    const active=lastKey===k.key;
+    const colour=COLOR[k.side];
+    const fs=Math.max(7.5,Math.min(bh*.81,bw*.59,24));
+    c.save();
+    rounded(c,x-bw/2,y-bh/2,bw,bh,Math.min(bw,bh)*.18);
+    c.fillStyle=active?(hot?'#ffffff':colour):'#061325a6';
+    if(active){c.shadowColor=colour;c.shadowBlur=hot?12:5}
+    c.fill();c.lineWidth=active?1.7:.9;c.strokeStyle=active?colour:colour+'c4';c.stroke();
+    c.shadowBlur=0;c.font='650 '+fs+'px Arial,sans-serif';c.textAlign='center';c.textBaseline='middle';
+    c.fillStyle=active?'#061322':k.key===';'?'#a8b8cd':'#f7fbff';
+    c.fillText(txt,x,y+fs*.05,bw*.89);
+    c.restore();
+  };
+  for(const k of letters){
+    const sameRow=letters.filter(q=>q!==k&&q.row===k.row);
+    const nearest=Math.min(...sameRow.map(q=>Math.abs(q.x-k.x)));
+    const bw=Math.max(5,Math.min(k.p,nearest)*eX*.89);
+    drawOne(k,offsetX+k.x*eX,offsetY+k.y*gapH,bw,k.p*gapH*.68,k.key.toUpperCase());
+  }
+  // 両親指のバーは、実際のホームを中央寄りの独立した行に写して重なりを避ける。
+  const mid=rect.x+rect.w*.5;
+  for(const k of positions.filter(p=>p.row===2)){
+    const x=offsetX+k.x*eX;
+    const cx=k.side==='Left'?clamp(x,mid-eX*3.35,mid-eX*1.33):clamp(x,mid+eX*1.33,mid+eX*3.35);
+    drawOne(k,cx,offsetY+(y1+.41)*gapH,eX*2.48,gapH*.59,k.key==='Space'?'SPACE':'⌫');
+  }
+}
+function render(hands,w,h,t){
+  const c=ink,rect=videoRect(w,h),kbd=engine.keyboard;
+  c.clearRect(0,0,stage.w,stage.h);
+  if(kbd){
+    const hot=!!lastKey&&t-lastAt<240;
+    if(diagramDirty||hot!==highlightHot){
+      drawDiagram(kbd,rect,hot);diagramDirty=false;highlightHot=hot;
+    }
+    c.drawImage(keyLayer,0,0,stage.w,stage.h);
+  }
+  c.save();c.translate(rect.x,rect.y);c.beginPath();c.rect(0,0,rect.w,rect.h);c.clip();
+  const px=rect.s,r=clamp(rect.h/170,1.4,3.6);
+  c.lineCap='round';c.lineJoin='round';
+  for(const side of SIDES){
+    const hand=hands[side];if(!hand)continue;
+    const color=COLOR[side];
+    if(kbd){
+      for(const i of TIP){
+        const a=kbd.anchors[fingerId(side,i)];
+        c.strokeStyle=color;c.lineWidth=Math.max(1,r*.48);c.beginPath();c.arc(a.x*px,a.y*px,r*2.4,0,Math.PI*2);c.stroke();
+      }
+    }
+    c.beginPath();
+    for(const chain of BONES){
+      let started=false;
+      for(const i of chain){
+        const p=hand[i];if(!p){started=false;continue}
+        if(started)c.lineTo(p.x*px,p.y*px);else c.moveTo(p.x*px,p.y*px);
+        started=true;
+      }
+    }
+    c.lineWidth=r*1.7;c.strokeStyle='#03111a99';c.stroke();
+    c.lineWidth=r*.86;c.strokeStyle=color;c.stroke();
+    for(let i=0;i<hand.length;i++){
+      const p=hand[i];if(!p)continue;
+      const x=p.x*px,y=p.y*px,tip=TIP.includes(i);
+      circle(c,x,y,tip?r*2.45:r*.93,tip?'#091527cf':color);
+      if(tip){circle(c,x,y,r*1.86,color);circle(c,x,y,r*.98,'#fff')}
+    }
+  }
+  c.restore();
+}
+</script>
+<script>
+'use strict';
+function setText(id,text){
+  const el=$(id);if(el.textContent!==String(text))el.textContent=String(text);
+}
+function statusLine(label,state='idle'){
+  setText('status',label);
+  if($('indicator').dataset.state!==state)$('indicator').dataset.state=state;
+}
+const idleMessage='スマホを横向きにして、背面カメラを机に向けてください';
+const calibrationMessage='両手の指をホームポジションに置いて静止してください';
+function message(text,error=false){
+  setText('message',text);$('message').classList.toggle('error',error);
+}
+let toastTimer;
+function toast(text){
+  clearTimeout(toastTimer);setText('toast',text);$('toast').hidden=false;
+  toastTimer=setTimeout(()=>{$('toast').hidden=true},2300);
+}
+const dialog=$('dialog');
+function panel(id,title){
+  for(const s of dialog.querySelectorAll('section'))s.hidden=s.id!==id+'Panel';
+  setText('dialogTitle',title);
+  if(!dialog.open)dialog.showModal();
+  dialog.scrollTop=0;
+}
+$('help').onclick=()=>panel('help','使い方');
+$('closeDialog').onclick=()=>dialog.close();
+dialog.addEventListener('click',e=>{
+  if(e.target!==dialog)return;
+  const box=dialog.getBoundingClientRect();
+  if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)dialog.close();
+});
+
+// 音は全て端末で合成。ユーザーが「開始」または音の試聴をタップした瞬間に初期化する。
+let audioCtx=null, localVoice=null;
+const spoken=new Map(),tones=new Set();
+function unlockSound(){
+  try{
+    const AudioClass=window.AudioContext||window.webkitAudioContext;
+    if(!audioCtx||audioCtx.state==='closed')audioCtx=new AudioClass();
+    if(audioCtx.state!=='running')audioCtx.resume().catch(()=>toast('通知音を有効にするにはスピーカーを押してください'));
+    const src=audioCtx.createBufferSource();
+    src.buffer=audioCtx.createBuffer(1,1,audioCtx.sampleRate);src.connect(audioCtx.destination);src.start();
+    return true;
+  }catch{
+    toast('通知音を開始できません。音量とブラウザの設定を確認してください');return false;
+  }
+}
+function tone(freq,length,delay=0,click=false){
+  const ctx=audioCtx;if(!ctx||ctx.state==='closed')return;
+  try{
+    const t=ctx.currentTime+delay,osc=ctx.createOscillator(),gain=ctx.createGain();
+    osc.type=click?'triangle':'sine';osc.frequency.setValueAtTime(freq,t);
+    if(click)osc.frequency.exponentialRampToValueAtTime(freq*.54,t+length);
+    gain.gain.setValueAtTime(.0001,t);
+    gain.gain.exponentialRampToValueAtTime(Math.max(.001,CONFIG.volume*(click?1.38:1)),t+(click ? .002:.008));
+    gain.gain.exponentialRampToValueAtTime(.0001,t+length);
+    osc.connect(gain);gain.connect(ctx.destination);tones.add(osc);
+    osc.onended=()=>{tones.delete(osc);osc.disconnect();gain.disconnect()};
+    osc.start(t);osc.stop(t+length+.01);
+  }catch{/* 音声デバイスの切り替え中も映像処理は続ける。 */}
+}
+function clickKey(row,delay=0){
+  tone([1450,1175,935,690][row+1]||1000,.047,delay,true);
+}
+function signal(which){
+  switch(which){
+    case 'tick':tone(620,.13);break;
+    case 'go':tone(1250,.26);break;
+    case 'ready':tone(1318,.17);tone(1661,.20,.17);break;
+    case 'failed':tone(205,.38);break;
+    case 'lost':tone(226,.22);tone(170,.27,.25);break;
+    case 'keys':clickKey(-1);clickKey(0,.22);clickKey(1,.44);break;
+  }
+}
+function refreshVoice(){
+  const synth=window.speechSynthesis;
+  localVoice=synth?.getVoices?.().find(v=>v.localService && /^ja([-_]JP)?$/i.test(v.lang))||null;
+  $('voice').disabled=!localVoice;
+  setText('audioNote',localVoice?'端末内の日本語音声を使用します。':'端末内の日本語音声が見つかりません。通知音のみ使用します。');
+}
+function say(text){
+  if(!$('voice').checked||!localVoice||!window.SpeechSynthesisUtterance)return;
+  const t=performance.now();
+  if(t-(spoken.get(text)??-Infinity)<CONFIG.notifyMs)return;
+  try{
+    const synth=window.speechSynthesis,u=new SpeechSynthesisUtterance(text);
+    u.voice=localVoice;u.lang='ja-JP';u.rate=1.06;
+    synth.cancel();synth.speak(u);spoken.set(text,t);
+  }catch{/* 読み上げは任意 */}
+}
+$('sound').onclick=()=>{unlockSound();refreshVoice();panel('audio','通知音の確認')};
+for(const b of document.querySelectorAll('[data-test-sound]'))b.onclick=()=>{
+  if(unlockSound()){signal(b.dataset.testSound);setText('audioNote','聞こえない場合は消音モードとメディア音量を確認してください。')}
+  else setText('audioNote','このブラウザでは通知音を再生できません。');
+};
+$('voice').onchange=()=>{if($('voice').checked)say('音声案内を開始します')};
+window.speechSynthesis?.addEventListener?.('voiceschanged',refreshVoice);
+
+// キー入力と計測値はこのタブのメモリだけに保持する。
+const stats={total:0,falseDetections:0,missed:0};
+const records=[];
+function commitHit(hit,t){
+  const field=UI.output;
+  if(hit.key==='Backspace')field.value=field.value.slice(0,-1);
+  else field.value+=hit.key==='Space'?' ':hit.key;
+  field.scrollLeft=field.scrollWidth;field.scrollTop=field.scrollHeight;
+  lastAt=t;lastKey=hit.key;diagramDirty=true;clickKey(hit.row);
+  records.push({time:new Date().toISOString(),finger:hit.finger,key:hit.key,
+    distance:hit.distance,dx:hit.dx,dy:hit.dy});
+  if(records.length>CONFIG.logLimit)records.shift();
+  setText('total',++stats.total);
+  if(!$('log').hidden)renderLog();
+}
+function renderLog(){
+  const body=$('entries'),fragment=document.createDocumentFragment();
+  setText('logTitle','直近の打鍵（'+records.length+'/'+CONFIG.logLimit+'）');
+  for(const record of [...records].reverse()){
+    const tr=document.createElement('tr'),date=new Date(record.time);
+    const time=date.toTimeString().slice(0,8)+'.'+String(date.getMilliseconds()).padStart(3,'0');
+    for(const text of [time,record.finger,record.key,record.distance.toFixed(2)]){
+      const td=document.createElement('td');td.textContent=text;tr.append(td);
+    }
+    fragment.append(tr);
+  }
+  if(!records.length){
+    const td=document.createElement('td');td.colSpan=4;td.className='empty';
+    td.textContent='打鍵するとここに表示されます';
+    const tr=document.createElement('tr');tr.append(td);fragment.append(tr);
+  }
+  body.replaceChildren(fragment);
+}
+$('falseKey').onclick=()=>setText('nFalse',++stats.falseDetections);
+$('missed').onclick=()=>setText('nMiss',++stats.missed);
+function openLog(open){
+  $('log').hidden=!open;$('toggle').setAttribute('aria-expanded',String(open));
+  if(open){renderLog();$('log').scrollIntoView({block:'nearest'})}
+}
+$('toggle').onclick=()=>openLog($('log').hidden);
+async function copyText(value){
+  if(!value){toast('コピーする文字がありません');return}
+  try{
+    await navigator.clipboard.writeText(value);
+    toast('コピーしました');return;
+  }catch{
+    const field=$('fallbackText');field.value=value;panel('copy','手動でコピー');
+    field.focus();field.select();field.setSelectionRange(0,value.length);
+    try{if(document.execCommand('copy')){dialog.close();toast('コピーしました')}}catch{}
+  }
+}
+dialog.addEventListener('close',()=>{$('fallbackText').value=''});
+$('copy').onclick=()=>copyText(UI.output.value);
+$('copyJSON').onclick=()=>copyText(JSON.stringify({
+  ...stats,unit:'keyWidth',order:'oldestFirst',log:records,stallLog
+},null,2));
+$('clear').onclick=()=>{
+  if(!UI.output.value){toast('入力欄は空です');return}
+  panel('clear','入力を消去しますか？');
+};
+$('confirmClear').onclick=()=>{UI.output.value='';lastKey=null;diagramDirty=true;dialog.close();toast('入力を消去しました')};
+</script>
+<script>
+'use strict';
+let phase='idle',session=0,choice='',sources=[],probeId=0,scanning=false;
+let stream=null,model=null,modelPromise=null,lock=null;
+let counterTimer=null,callbackId=null,watchdog=null;
+let lastFrameAt=0,mediaMark=-1,inferenceTime=-1,prevW=0,prevH=0,skipNext=false;
+let lossSince=null,reportedLoss=false,hadHand=false,retryAt=0,calibSince=0;
+// v0.3: ウォッチドッグ用。stallRecoveries=0 は通常、=1 はカメラ再起動済み（回復猶予中）。
+// framesSeen は起動後の処理済みフレーム数。0 の間は firstFrameGraceMs で stall 判定する。
+let stallRecoveries=0,framesSeen=0,detectorDelegate='';
+const stallLog=[];
+function stallSnapshot(kind){
+  const video=UI.video,track=stream?.getVideoTracks?.()[0];
+  return {kind,time:new Date().toISOString(),readyState:video.readyState,paused:video.paused,
+    currentTime:Number.isFinite(video.currentTime)?Math.round(video.currentTime*1000)/1000:null,
+    mediaMark,videoWidth:video.videoWidth,videoHeight:video.videoHeight,
+    trackReadyState:track?.readyState??null,trackMuted:track?.muted??null,
+    stallRecoveries,framesSeen,detectorDelegate};
+}
+function pushStallLog(kind){
+  stallLog.push(stallSnapshot(kind));
+  if(stallLog.length>50)stallLog.shift();
+}
+const metrics={};
+const AUTO='背面カメラ（自動）';
+const frontLabel=/front|facetime|前面|インカメラ|フロント|自撮り|用户|前置|전면/i;
+const ultraLabel=/ultra[\s\-‐‑]*wide|超広角|0[.,]5\s*[x×]|超廣角|초광각/i;
+function cameraSupport(){
+  if(!window.isSecureContext)return 'カメラの利用にはHTTPSが必要です。HTTPSで開き直してください。';
+  if(!navigator.mediaDevices?.getUserMedia)return 'カメラ機能が利用できません。SafariまたはChromeで直接開いてください。';
+  if((document.permissionsPolicy||document.featurePolicy)?.allowsFeature?.('camera')===false)
+    return 'この埋め込み画面ではカメラが無効です。ページをブラウザで直接開いてください。';
+  return '';
+}
+function cameraReason(e){
+  if(e?.explain)return e.explain;
+  switch(e?.name){
+    case 'NotAllowedError':case 'PermissionDeniedError':
+      return 'カメラへのアクセスが許可されていません。端末とブラウザのサイト設定でカメラを許可してください。';
+    case 'SecurityError':return 'ブラウザがカメラを制限しています。HTTPSのページを直接開いてください。';
+    case 'NotFoundError':case 'DevicesNotFoundError':return '選択したカメラが見つかりません。カメラ一覧を更新し、選び直してください。';
+    case 'NotReadableError':case 'TrackStartError':return 'カメラを起動できません。カメラを使っている他のアプリやタブを閉じてください。';
+    case 'OverconstrainedError':case 'ConstraintNotSatisfiedError':return '選んだレンズか解像度を利用できません。背面カメラ（自動）を試してください。';
+    case 'AbortError':return 'カメラの起動が中断されました。もう一度開始してください。';
+    default:return 'カメラを起動できませんでした。アクセス許可とレンズを確認してください。';
+  }
+}
+function problem(text){return Object.assign(new Error(text),{explain:text})}
+function stopTracks(s){if(s)for(const track of s.getTracks())track.stop()}
+function videoOptions(id,size){
+  const settings={facingMode:{ideal:'environment'}};
+  if(id)settings.deviceId={exact:id};
+  if(size){
+    settings.width={ideal:size[0]};settings.height={ideal:size[1]};
+    settings.aspectRatio={ideal:16/9};settings.frameRate={ideal:CONFIG.cameraFPS};
+  }
+  return {audio:false,video:settings};
+}
+async function openCamera(id,valid){
+  const msg=cameraSupport();if(msg)throw problem(msg);
+  for(const size of [...CONFIG.resolutions,null]){
+    if(!valid())throw problem('中止しました');
+    try{
+      const source=await navigator.mediaDevices.getUserMedia(videoOptions(id,size));
+      if(!valid()){stopTracks(source);throw problem('中止しました')}
+      const track=source.getVideoTracks()[0];
+      if(!track){stopTracks(source);throw problem('映像を取得できませんでした。カメラを選び直してください。')}
+      if(track.getSettings?.().facingMode==='user'||frontLabel.test(track.label)){
+        stopTracks(source);
+        throw problem('前面カメラが選ばれました。カメラ一覧から背面レンズを選んでください。');
+      }
+      return source;
+    }catch(e){
+      if(!size||!['OverconstrainedError','ConstraintNotSatisfiedError','TypeError'].includes(e?.name))throw e;
+    }
+  }
+}
+function cameraName(d,n){
+  const label=d.label||'カメラ '+(n+1);
+  return ultraLabel.test(label)&&!label.includes('超広角')?'超広角 · '+label:label;
+}
+function drawSources(){
+  const list=$('devices');list.replaceChildren();
+  function option(value,name,disabled){
+    const b=document.createElement('button');b.className='option';
+    b.disabled=disabled||scanning;b.setAttribute('aria-pressed',String(value===choice));
+    const label=document.createElement('span');label.textContent=name;b.append(label);
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    const use=document.createElementNS(svg.namespaceURI,'use');use.setAttribute('href','#i-check');
+    svg.append(use);b.append(svg);
+    b.onclick=()=>{choice=value;setText('lens',name);$('choose').title=name;dialog.close();message(idleMessage);statusLine('カメラ待機中')};
+    list.append(b);
+  }
+  option('',AUTO,false);
+  sources.forEach((d,i)=>option(d.deviceId,cameraName(d,i),frontLabel.test(d.label)));
+  const known=sources.some(d=>d.label);
+  setText('cameraNote',known?'使用する背面カメラを選んでください。':'初回は開始前にカメラを許可すると、レンズの名前を確認できます。');
+  setText('permit',scanning?'確認中…':known?'カメラ一覧を更新':'許可してカメラを確認');
+  $('permit').disabled=scanning||!!cameraSupport();
+}
+let listVersion=0;
+async function listCameras(){
+  const v=++listVersion;
+  if(!navigator.mediaDevices?.enumerateDevices)return;
+  try{
+    const ds=await navigator.mediaDevices.enumerateDevices();
+    if(v!==listVersion)return;
+    const found=ds.filter(d=>d.kind==='videoinput'&&d.deviceId);
+    if(found.some(d=>d.label)||!sources.some(d=>d.label))sources=found;
+    if(dialog.open&&!$('cameraPanel').hidden)drawSources();
+  }catch{/* 一覧を事前に取得できない場合でも自動選択を残す。 */}
+}
+function scanError(text){$('cameraError').hidden=!text;setText('cameraError',text)}
+$('choose').onclick=()=>{
+  if(phase!=='idle')return;
+  scanError(cameraSupport());drawSources();panel('camera','カメラを選択');
+  if(!sources.length)listCameras();
+};
+$('permit').onclick=async()=>{
+  if(scanning)return;
+  const run=++probeId;scanning=true;scanError('');drawSources();
+  let probe;
+  try{
+    probe=await openCamera('',()=>probeId===run&&dialog.open&&phase==='idle');
+    await listCameras();
+    if(probeId===run&&!sources.length)scanError('個別のレンズ名を取得できません。自動選択を使用できます。');
+  }catch(e){if(run===probeId)scanError(cameraReason(e))}
+  finally{
+    stopTracks(probe);
+    if(run===probeId){scanning=false;drawSources()}
+  }
+};
+dialog.addEventListener('close',()=>{probeId++;scanning=false});
+navigator.mediaDevices?.addEventListener?.('devicechange',()=>{if(phase==='idle'&&!scanning)listCameras()});
+listCameras();
+
+// 外部通信は配布済みのJS、WASM、モデルの読込のみ。カメラ画像や入力をネットワークへ渡さない。
+async function prepareAssets(){
+  const [api,response]=await Promise.all([
+    import(CONFIG.visionRoot+'/vision_bundle.mjs'),
+    fetch(CONFIG.modelURL,{credentials:'omit',referrerPolicy:'no-referrer'})
+  ]);
+  if(!response.ok)throw new Error('model HTTP '+response.status);
+  const modelAssetBuffer=new Uint8Array(await response.arrayBuffer());
+  const fileset=await api.FilesetResolver.forVisionTasks(CONFIG.visionRoot+'/wasm');
+  return {api,fileset,modelAssetBuffer};
+}
+function getDetector(prepared){
+  if(model)return Promise.resolve(model);
+  if(!modelPromise){
+    modelPromise=(async()=>{
+      const data=await (prepared||prepareAssets());if(data.error)throw data.error;
+      const {api,fileset,modelAssetBuffer}=data;
+      // v0.3: GPU 優先。作れない環境（WebGL不可など）では CPU で作り直す。
+      const options=delegate=>({
+        baseOptions:{modelAssetBuffer,delegate},runningMode:'VIDEO',numHands:2,
+        minHandDetectionConfidence:CONFIG.detectorConfidence,
+        minHandPresenceConfidence:CONFIG.detectorConfidence,
+        minTrackingConfidence:CONFIG.trackingConfidence
+      });
+      let detector;
+      try{detector=await api.HandLandmarker.createFromOptions(fileset,options('GPU'));detectorDelegate='GPU'}
+      catch{detector=await api.HandLandmarker.createFromOptions(fileset,options('CPU'));detectorDelegate='CPU'}
+      model=detector;return detector;
+    })().finally(()=>{modelPromise=null});
+  }
+  return modelPromise;
+}
+function closeModel(){
+  try{model?.close()}catch{}
+  model=null;detectorDelegate='';
+}
+function timeout(promise,ms,text){
+  let id;
+  const limit=new Promise((_,reject)=>{id=setTimeout(()=>reject(problem(text)),ms)});
+  return Promise.race([promise,limit]).finally(()=>clearTimeout(id));
+}
+async function keepAwake(run){
+  if(!navigator.wakeLock)return;
+  try{
+    const token=await navigator.wakeLock.request('screen');
+    if(run!==session||phase==='idle'){await token.release();return}
+    lock=token;
+    token.addEventListener('release',()=>{if(lock===token)lock=null});
+  }catch{/* 省電力モードなどで画面ロックが許可されない場合にも動作する。 */}
+}
+function updateActions(){
+  const active=phase!=='idle';
+  $('choose').disabled=active;
+  $('start').classList.toggle('stopping',active);
+  $('startIcon').setAttribute('href',active?'#i-stop':'#i-play');
+  setText('startLabel',active?(phase==='count'?'中止':'停止'):'開始');
+}
+function showVideo(visible){
+  UI.view.classList.toggle('live',visible);UI.example.hidden=visible;
+  $('focusFrame').hidden=visible;UI.overlay.hidden=!visible;
+}
+function curtain(label='',n=null){
+  $('curtain').hidden=!label;$('spin').hidden=n!==null||!label;
+  $('count').hidden=n===null;setText('waitText',label);setText('count',n??'');
+}
+function resetPerformance(){
+  Object.assign(metrics,{avg:0,frames:0,last:performance.now(),count:0,skip:false});
+  setText('fps','—');setText('ms','—');$('skip').hidden=true;skipNext=false;
+}
+function recordPerformance(ms,t){
+  const m=metrics;m.avg=m.count?m.avg*.86+ms*.14:ms;m.count++;m.frames++;
+  if(t-m.last>=600){
+    setText('fps',(1000*m.frames/(t-m.last)).toFixed(1));
+    setText('ms',m.avg.toFixed(1));m.last=t;m.frames=0;
+    if(m.count>=12&&m.avg>CONFIG.slowMs)m.skip=true;
+    if(m.avg<CONFIG.fastMs)m.skip=false;
+    $('skip').hidden=!m.skip;
+  }
+}
+function calibrate(){
+  engine.reset();phase='calibrate';lastKey=null;diagramDirty=true;
+  lossSince=null;reportedLoss=false;hadHand=false;
+  calibSince=performance.now();retryAt=calibSince+CONFIG.calibrateRetryMs;
+  statusLine('調整中','wait');message(calibrationMessage);say(calibrationMessage);
+  $('progress').hidden=false;$('progress').firstElementChild.style.transform='scaleX(0)';
+  ink.clearRect(0,0,stage.w,stage.h);
+}
+$('reset').onclick=()=>{
+  if(phase==='calibrate'||phase==='typing'){
+    unlockSound();calibrate();openLog(false);window.scrollTo(0,0);
+  }else if(phase==='idle')toast('「開始」を押すと最初に指の位置を調整します');
+  else toast('カメラの準備ができると自動で調整が始まります');
+};
+function endRun(reason='',failure=false){
+  ++session;phase='idle';clearTimeout(counterTimer);clearInterval(watchdog);
+  if(callbackId!==null){cancelAnimationFrame(callbackId);callbackId=null}
+  if(lock){lock.release().catch(()=>{});lock=null}
+  stopTracks(stream);stream=null;UI.video.pause();UI.video.srcObject=null;
+  if($('voice').checked)window.speechSynthesis?.cancel();
+  for(const tone of tones)try{tone.stop()}catch{}
+  engine.reset();showVideo(false);curtain();$('progress').hidden=true;
+  resetPerformance();updateActions();
+  statusLine(failure?'起動・動作エラー':'カメラ待機中',failure?'error':'idle');
+  message(reason||idleMessage,failure);if(failure)signal('failed');
+}
+// v0.3: ウォッチドッグ。判定は処理済みフレーム（lastFrameAt）基準に統一する。
+// 映像時計だけ進んで推論が回っていないケースを「正常」と誤認しないため、
+// currentTime の前進では lastFrameAt を更新しない（診断として stallLog には残す）。
+// 初回 stall では終了せずカメラ再起動で回復を試み、再起動後も戻らなければ終了する。
+function watchdogTick(run){
+  if(run!==session)return;
+  const limit=framesSeen===0?CONFIG.firstFrameGraceMs:CONFIG.stallMs;
+  if(performance.now()-lastFrameAt<=limit)return;
+  pushStallLog(stallRecoveries===0?'stall-detected':'stall-still-frozen');
+  if(stallRecoveries===0){
+    stallRecoveries=1;
+    statusLine('再接続中','wait');
+    message('映像が止まったため、カメラを再接続中です');
+    tone(880,.12);
+    restartCamera(run);
+    return;
+  }
+  endRun('映像が止まりました。他のカメラアプリを閉じてから再開してください。',true);
+}
+async function restartCamera(run){
+  // ループとストリームを止めてから取り直す。モデルは作り直さない（キャッシュが効く）。
+  if(callbackId!==null){cancelAnimationFrame(callbackId);callbackId=null}
+  clearInterval(watchdog);watchdog=null;
+  stopTracks(stream);stream=null;UI.video.pause();UI.video.srcObject=null;
+  await launchCamera(run,null);
+}
+async function launchCamera(run,prepared){
+  if(run!==session)return;
+  const video=UI.video;
+  phase='starting';updateActions();curtain('カメラを起動中');statusLine('準備中','wait');
+  message('許可を求められたら、カメラへのアクセスを許可してください');
+  try{
+    const source=await openCamera(choice,()=>run===session);
+    if(run!==session){stopTracks(source);return}
+    stream=source;const track=source.getVideoTracks()[0];
+    track.addEventListener('ended',()=>{if(run===session)endRun('カメラが切断されました。接続を確認して再開してください。',true)},{once:true});
+    listCameras();
+    video.muted=true;video.playsInline=true;video.srcObject=source;
+    try{await timeout(video.play(),10000,'映像の準備がタイムアウトしました。もう一度開始してください。')}
+    catch(e){throw e.explain?e:problem('映像を再生できませんでした。ブラウザで直接開いて再度お試しください。')}
+    if(run!==session)return;
+    showVideo(true);curtain('手の検出モデルを準備中');message('両手の指先と手首が映る位置に置いてください');
+    try{
+      await timeout(getDetector(prepared),60000,'モデルの読み込みがタイムアウトしました。通信環境を確認して再開してください。');
+    }catch(e){throw problem(e.explain||'手の検出モデルを読み込めません。通信環境とWebGLの設定を確認して再開してください。')}
+    if(run!==session)return;
+    curtain();calibrate();resetPerformance();
+    prevW=video.videoWidth;prevH=video.videoHeight;lastFrameAt=performance.now();
+    mediaMark=-1;framesSeen=0;
+    watchdog=setInterval(()=>watchdogTick(run),1000);
+    scheduleFrame(run);
+  }catch(e){if(run===session)endRun(cameraReason(e),true)}
+}
+function start(){
+  const error=cameraSupport();
+  if(error){endRun(error,true);return}
+  if(!unlockSound()){endRun('通知音を初期化できません。SafariまたはChromeで直接開いてください。',true);return}
+  const run=++session;phase='count';stallRecoveries=0;keepAwake(run);
+  openLog(false);window.scrollTo(0,0);updateActions();resetPerformance();
+  statusLine('設置中','wait');message('背面カメラを机に向けてください');
+  // カウント中に静的資材だけを読み込む。撮影とモデル生成は必ずカウント後。
+  const prepared=(model||modelPromise)?null:prepareAssets().catch(error=>({error}));
+  const finish=performance.now()+CONFIG.countdownSec*1000;
+  function tick(){
+    if(run!==session)return;
+    const left=finish-performance.now(),n=Math.ceil(left/1000);
+    if(n<=0){signal('go');launchCamera(run,prepared);return}
+    curtain('スマホをスタンドに設置してください',n);signal('tick');
+    counterTimer=setTimeout(tick,Math.max(1,Math.ceil(left-(n-1)*1000)));
+  }
+  tick();
+}
+$('start').onclick=()=>{if(phase==='idle')start();else endRun()};
+</script>
+<script>
+'use strict';
+// 手が映らない場合だけ、小さい輝度サンプルで照明の案内を選ぶ。画像の保存・送信はしない。
+const meter=document.createElement('canvas');meter.width=24;meter.height=14;
+const lightCtx=meter.getContext('2d',{willReadFrequently:true});
+let lightAdvice='',lastMeter=-Infinity;
+function lighting(t){
+  if(t-lastMeter<850)return lightAdvice;
+  lastMeter=t;lightAdvice='';
+  if(!lightCtx)return '';
+  try{
+    lightCtx.drawImage(UI.video,0,0,meter.width,meter.height);
+    const data=lightCtx.getImageData(0,0,meter.width,meter.height).data;
+    let dark=0,bright=0;
+    for(let i=0;i<data.length;i+=4){
+      const v=(data[i]*.2126+data[i+1]*.7152+data[i+2]*.0722);
+      if(v>238)bright++;if(v<39)dark++;
+    }
+    const n=data.length/4;
+    if(bright/n>.55||(bright/n>.13&&dark/n>.20))
+      lightAdvice='逆光を避け、指先に光が当たるようにしてください';
+    else if(dark/n>.63)lightAdvice='手元を明るくして、指先まで映してください';
+  }catch{}finally{lightCtx.clearRect(0,0,meter.width,meter.height)}
+  return lightAdvice;
+}
+function frameState(hands,w,h,t,frameTime){
+  const n=Number(!!hands.Left)+Number(!!hands.Right);
+  const previous=phase;
+  const hits=engine.update(hands,w,h,frameTime);
+  if(!n){
+    if(lossSince===null)lossSince=t;
+    if(hadHand&&!reportedLoss&&t-lossSince>=CONFIG.lossMs){
+      reportedLoss=true;signal('lost');say('手を検出できません');
+    }
+  }else{
+    hadHand=true;lossSince=null;
+    if(reportedLoss&&phase==='typing')say('手を検出しました');
+    reportedLoss=false;
+  }
+  if(previous==='calibrate'&&engine.keyboard){
+    phase='typing';diagramDirty=true;$('progress').hidden=true;
+    signal('ready');say('キャリブレーション完了');
+  }
+  if(phase==='calibrate'){
+    const cal=engine.calibration;
+    $('progress').firstElementChild.style.transform='scaleX('+cal.progress+')';
+    statusLine(cal.progress?'調整中 '+Math.floor(cal.progress*100)+'%':!n?'両手を検出中':n===1?'片手のみ検出':'調整中','wait');
+    const hint=t-calibSince<2300?'':(!n&&lighting(t))||cal.issue;
+    message(hint||calibrationMessage);
+    if(t>=retryAt){
+      retryAt=t+CONFIG.calibrateRetryMs;
+      if(!reportedLoss||t-lossSince>CONFIG.lossMs+1500)signal('failed');
+      say(!n?'手を検出できません':n===1?'両手を映してください':'もう一度、指先を静止してください');
+    }
+  }else{
+    if(!n&&reportedLoss){
+      statusLine('手を見失いました','wait');
+      message(lighting(t)||'両手をホームポジションに戻してください');
+    }else if(n===1){
+      statusLine((hands.Left?'左手':'右手')+'のみ検出','wait');
+      message('映っていない手をホームポジションに戻してください');
+    }else if(n===2){
+      statusLine('入力中','ok');
+      message('左親指で削除　・　右親指でスペース');
+    }
+    for(const hit of hits)commitHit(hit,t);
+  }
+  render(hands,w,h,t);
+}
+function scheduleFrame(run){
+  if(run!==session)return;
+  // v0.3: rVFC は iOS Safari のカメラストリームで発火しないことがあるため rAF 一本に統一。
+  callbackId=requestAnimationFrame(()=>processFrame(run));
+}
+function processFrame(run){
+  if(run!==session)return;
+  const video=UI.video,w=video.videoWidth,h=video.videoHeight;
+  const mark=video.currentTime;
+  callbackId=null;
+  if(!w||!h||video.readyState<2||!Number.isFinite(mark)||mark===mediaMark){scheduleFrame(run);return}
+  lastFrameAt=performance.now();framesSeen++;
+  if(stallRecoveries){pushStallLog('recovered');stallRecoveries=0}
+  if(w!==prevW||h!==prevH||mark<mediaMark){
+    prevW=w;prevH=h;calibrate();resizeStage();
+  }
+  mediaMark=mark;
+  // v0.2: キャリブレーション中は間引かない。処理間隔が空くと静止判定が進まないため。
+  const skipAllowed=metrics.skip&&phase!=='calibrate';
+  if(skipAllowed&&skipNext){skipNext=false;scheduleFrame(run);return}
+  skipNext=skipAllowed;
+  const t=performance.now();
+  try{
+    // Tasks APIにはセッションをまたいでも単調増加するmsを、速度判定には映像時刻を渡す。
+    inferenceTime=Math.max(inferenceTime+.01,t);
+    const result=model.detectForVideo(video,inferenceTime);
+    frameState(readHands(result,w,h),w,h,t,mark*1000);
+    recordPerformance(performance.now()-t,t);
+  }catch(e){
+    closeModel();
+    endRun('映像を解析できませんでした。ほかのアプリを閉じて再開してください。',true);
+    return;
+  }
+  scheduleFrame(run);
+}
+function stopForPrivacy(){
+  probeId++;scanning=false;
+  if(phase!=='idle')endRun('画面を離れたためカメラを停止しました。「開始」で再開できます。');
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)stopForPrivacy();
+  else if(dialog.open&&!$('cameraPanel').hidden)drawSources();
+});
+window.addEventListener('pagehide',()=>{stopForPrivacy();closeModel()});
+function reorient(){
+  resizeStage();
+  if(phase==='typing'||phase==='calibrate')calibrate();
+}
+if(screen.orientation?.addEventListener)screen.orientation.addEventListener('change',reorient);
+else window.addEventListener('orientationchange',reorient);
+window.addEventListener('resize',resizeStage,{passive:true});
+if(window.ResizeObserver)new ResizeObserver(resizeStage).observe(UI.view);
+resizeStage();showVideo(false);updateActions();
+if(cameraSupport()){message(cameraSupport(),true);statusLine('カメラ利用不可','error')}
+</script>
+</body>
+</html>
