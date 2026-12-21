@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-<title>超音波ゾーン分類テスト v4.2（配置A専用）</title>
+<title>超音波ゾーン分類テスト v4.3（配置A専用・左右反転）</title>
 <style>
   body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 12px; color: #111; background: #fafafa; }
   h1 { font-size: 18px; margin: 4px 0 8px; }
@@ -34,7 +34,7 @@
 </style>
 </head>
 <body>
-<h1>超音波ゾーン分類テスト v4.2</h1>
+<h1>超音波ゾーン分類テスト v4.3（左右反転）</h1>
 <div class="notes">
   ・配置A（ベタ置き）専用です。スマホは机に画面を上にしてベタ置きし、充電口のある下辺を自分の方に向けてください<br>
   ・高い音がかすかに聞こえる場合があります。イヤホンを外してスピーカーで使ってください<br>
@@ -81,7 +81,7 @@
 
 <p><button id="copyBtn" disabled>結果JSONをコピー</button></p>
 <pre id="jsonOut">{}</pre>
-<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、静止時の背景を差し引いた変化分プロファイル（58ビン）でゾーンを分類します。分類は v4.2 から差分方式です：較正・試行の両プロファイルから「手なし」重心を差し引いた差分プロファイル同士を、正規化しないユークリッド距離の最近傍で判定します（全ゾーン共通の大きな反射成分に手の信号が埋もれる問題への対策で、エネルギーゲートは廃止しました）。音声入力が止まった場合は自動で取り直しを試み、それでもデータが取れなかった試行は「測定失敗」として集計から除外します。タップのタイミング検出には振動チャンネルを使います（タップ音チャンネルは実測で検出ゼロだったため不使用）。</p>
+<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、静止時の背景を差し引いた変化分プロファイル（58ビン）でゾーンを分類します。分類は v4.2 から差分方式です：較正・試行の両プロファイルから「手なし」重心を差し引いた差分プロファイル同士を、正規化しないユークリッド距離の最近傍で判定します（全ゾーン共通の大きな反射成分に手の信号が埋もれる問題への対策で、エネルギーゲートは廃止しました）。v4.3 では前回の実測で左右が系統的に入れ替わっていたため、判定のときだけ左と右の較正データを入れ替えて照合します。置き方はいつも通り、画面の表示どおりで大丈夫です。音声入力が止まった場合は自動で取り直しを試み、それでもデータが取れなかった試行は「測定失敗」として集計から除外します。タップのタイミング検出には振動チャンネルを使います（タップ音チャンネルは実測で検出ゼロだったため不使用）。</p>
 
 <script>
 'use strict';
@@ -239,6 +239,17 @@ VibProcessor.prototype.meanIntervalMs = function () {
    computeNoneThreshold) is kept only so offline simulations can
    compare old vs new on the same synthetic data; the page no
    longer uses it.
+   v4.3: LEFT/RIGHT SWAP on top of v4.2. Field run 3 (the first
+   fully valid run, 30/30 trials) scored 43.3%, but the errors
+   were not random: 'left' trials landed on 'right' 6 of 8 times
+   and 'right' trials on 'left' 5 of 7 times ('right' was never
+   predicted for a right trial), while 'none' was 7/7. Counting
+   the same run with the left/right labels exchanged gives
+   73.3%. v4.3 therefore compares a trial against the OPPOSITE
+   side's calibration centroid for the two hand side zones
+   (the calibration data itself is stored unswapped, so the
+   JSON stays honest about what was placed where). This run
+   tests whether the swap reproduces in a fresh session.
    ============================================================ */
 var ZONES = ['left', 'center', 'right', 'none'];
 var HAND_ZONES = ['left', 'center', 'right'];
@@ -334,17 +345,19 @@ function euclidDist(a, b) {
    plus 'diffEnergy', the sum of the difference profile. */
 function classifyDiffProfile(profile, centroids, diffCentroids) {
   var diff = subtractBaseline(profile, centroids ? centroids.none : null);
-  var sims = {}, dists = {}, best = null, bestD = Infinity, z, i;
+  var sims = {}, dists = {}, best = null, bestD = Infinity, z, cz, i;
   for (i = 0; i < ZONES.length; i++) {
     z = ZONES[i];
-    if (!diffCentroids || !diffCentroids[z]) continue;
-    var d = euclidDist(diff, diffCentroids[z]);
+    /* v4.3: left/right centroids are exchanged (see header note). */
+    cz = (z === 'left') ? 'right' : (z === 'right') ? 'left' : z;
+    if (!diffCentroids || !diffCentroids[cz]) continue;
+    var d = euclidDist(diff, diffCentroids[cz]);
     dists[z] = d;
-    sims[z] = cosineSim(diff, diffCentroids[z]);
+    sims[z] = cosineSim(diff, diffCentroids[cz]);
     if (d < bestD) { bestD = d; best = z; }
   }
   return {
-    predicted: best, by: 'diff-euclid',
+    predicted: best, by: 'diff-euclid-lrswap',
     energy: vecSum(profile), diffEnergy: vecSum(diff),
     similarities: sims, distances: dists
   };
@@ -998,7 +1011,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return out;
   }
   function buildJson() {
-    var calib = { samplesPerZone: CALIB_PER_ZONE, zones: {}, classifier: 'diff-centroid-euclid', tapVibBaseline: round4(S.tapBaseline) };
+    var calib = { samplesPerZone: CALIB_PER_ZONE, zones: {}, classifier: 'diff-centroid-euclid-lrswap', tapVibBaseline: round4(S.tapBaseline) };
     for (var i = 0; i < ZONES.length; i++) {
       var z = ZONES[i];
       var samples = [];
@@ -1031,8 +1044,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
     return {
       app: 'sonic-classify',
-      version: 4.2,
-      classifier: 'diff-centroid-euclid',
+      version: 4.3,
+      classifier: 'diff-centroid-euclid-lrswap',
       createdAt: new Date().toISOString(),
       environment: {
         userAgent: navigator.userAgent,
