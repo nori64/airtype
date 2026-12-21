@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>超音波 横置き2音源プローブ v1</title>
+<style>
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 12px; color: #111; background: #fafafa; }
+  h1 { font-size: 18px; margin: 4px 0 8px; }
+  h2 { font-size: 14px; margin: 14px 0 6px; }
+  .notes { background: #fff3cd; border: 1px solid #e0c96a; border-radius: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.55; }
+  button { font-size: 15px; padding: 10px 14px; margin: 4px 4px 4px 0; border-radius: 8px; border: 1px solid #888; background: #fff; }
+  button:disabled { opacity: 0.4; }
+  button.primary { background: #0a6cff; color: #fff; border-color: #0a6cff; }
+  button.sample { display: block; width: 100%; text-align: left; margin: 6px 0; }
+  button.sample.done { background: #d9f2d9; border-color: #4a9e4a; }
+  #status { font-size: 14px; margin: 8px 0; font-weight: bold; }
+  .readout { font-size: 13px; line-height: 1.65; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 8px 10px; }
+  .readout b { display: inline-block; min-width: 7em; }
+  .warn { color: #c02727; font-weight: bold; font-size: 14px; margin: 4px 0; }
+  .small { font-size: 12px; color: #555; line-height: 1.55; }
+  pre { font-size: 10px; white-space: pre-wrap; word-break: break-all; background: #f0f0f0; padding: 8px; border-radius: 6px; max-height: 220px; overflow: auto; }
+  table { border-collapse: collapse; font-size: 13px; width: 100%; background: #fff; }
+  th, td { border: 1px solid #ccc; padding: 5px 7px; text-align: right; }
+  th { background: #eee; }
+  td:first-child, th:first-child { text-align: left; }
+</style>
+</head>
+<body>
+<h1>超音波 横置き2音源プローブ v1</h1>
+<div class="notes">
+  ・<b>スマホを横向き</b>にして、机に画面を上にしてベタ置きしてください。長い辺が自分の方を向く形です<br>
+  ・向きはどちら回しでも構いませんが、途中で回し直さないでください（画面の向きは結果に記録されます）<br>
+  ・イヤホンは外してください。高い音がかすかに聞こえる場合があります<br>
+  ・手は、スマホの長い辺の手前（自分とスマホの間）の机の上に置きます。左手だけ／右手だけのときは、もう片方はスマホから離してください<br>
+  ・開始したら、背景取得が終わるまで両手をスマホから離してください<br>
+  ・読み上げはありません（画面表示のみ）
+</div>
+
+<p><button id="startBtn" class="primary">開始（マイク許可）</button>
+<button id="bgBtn" disabled>背景を取り直す（サンプルもリセット）</button></p>
+<div id="status">未開始</div>
+<div id="audioWarn" class="warn"></div>
+<div id="orientWarn" class="warn"></div>
+
+<h2>音源の読み出し（ここが第一の判定）</h2>
+<div class="readout">
+  <div><b>左チャンネル</b> 直接音ピーク: <span id="roPeakL">-</span></div>
+  <div><b>右チャンネル</b> 直接音ピーク: <span id="roPeakR">-</span></div>
+  <div><b>ピーク比</b> 右／左: <span id="roPeakRatio">-</span>（右がほぼ0なら受話口側は鳴っていない／届いていない）</div>
+  <div><b>エコー量</b> 左音源: <span id="roEnergyL">-</span> ／ 右音源: <span id="roEnergyR">-</span></div>
+  <div><b>画面の向き</b> <span id="roOrient">-</span></div>
+  <div><b>マイク入力</b> 最大振幅: <span id="roMicMax">-</span> ／ サンプルレート: <span id="roFs">-</span> Hz</div>
+  <div><b>音声制約</b> <span id="roConstraints">-</span></div>
+</div>
+
+<h2>サンプル取得（各条件 2秒 × 5回）</h2>
+<p class="small">ボタンを押すと2秒間サンプリングします。毎回いったん手を離して置き直してください。左手／右手はホームポジションの感覚で、スマホの長い辺から10〜15cm手前が目安です。</p>
+<button class="sample" data-cond="left" disabled>左手だけ置く（<span data-prog="left">0/5</span>）</button>
+<button class="sample" data-cond="right" disabled>右手だけ置く（<span data-prog="right">0/5</span>）</button>
+<button class="sample" data-cond="none" disabled>手なし（両手を離す）（<span data-prog="none">0/5</span>）</button>
+
+<h2>判定（サンプルが各条件2回以上で自動計算）</h2>
+<div id="looResult" class="small">まだ計算できません</div>
+<p class="small">
+  判定の物差し（事前に決めたもの）：3条件（左手／右手／手なし）の偶然レベルは約33%。
+  主判定は「両音源を同等に効かせた結合」方式で、<b>80%以上＝横情報が増えた証拠として次へ進む価値あり</b>、
+  50〜79%＝補助信号どまり、50%未満＝2音源でも横は取れないのでこの扉は閉じる。
+  あわせて左音源だけ／右音源だけの成績も出すので、「結合が単独を上回ったか」で2音源の寄与が見えます。
+  ただし5回×3条件の小標本なので、80%前後は「有望」であって確定ではありません。
+</p>
+
+<p><button id="copyBtn" disabled>結果JSONをコピー</button></p>
+<pre id="jsonOut">{}</pre>
+<p class="small">
+  方式：200ms周期で、左チャンネルに上昇チャープ（約18→22kHz、50ms）、100msずらして右チャンネルに下降チャープ（約22→18kHz、50ms）を交互に送ります。
+  上昇／下降で音源を区別できるので、マイクが1つでも「どちらの音源の反射か」を分けてプロファイル（58ビン×2音源）化できます。
+  横向きでは2つのスピーカー（下辺と受話口）が左右に分かれるため、反射の違いに横位置の手がかりが出るかを見るのが狙いです。
+  留保：ブラウザ／OSが左右チャンネルをそのまま2つのスピーカーへ振り分けるか、受話口側の超音波出力が足りるかは未確認で、それ自体がこのプローブの第一の判定です。
+  上昇と下降では周波数特性の出方が違うため、左音源だけ／右音源だけの成績差をそのままスピーカーの優劣とは読めません。
+</p>
+
+<script>
+'use strict';
+/* ============================================================
+   Pure DSP (browser-independent, Node-testable)
+   ============================================================ */
+var SPEED_OF_SOUND_CM = 34300; // cm/s
+
+function makeChirpPair(fs, f0, f1, durSec) {
+  var n = Math.round(fs * durSec);
+  var I = new Float32Array(n), Q = new Float32Array(n);
+  var T = n / fs, i, t, phase;
+  for (i = 0; i < n; i++) {
+    t = i / fs;
+    phase = 2 * Math.PI * (f0 * t + (f1 - f0) * t * t / (2 * T));
+    I[i] = Math.sin(phase);
+    Q[i] = Math.cos(phase);
+  }
+  var fade = Math.max(1, Math.round(fs * 0.001));
+  for (i = 0; i < fade; i++) {
+    var w = 0.5 - 0.5 * Math.cos(Math.PI * i / fade);
+    I[i] *= w; Q[i] *= w; I[n - 1 - i] *= w; Q[n - 1 - i] *= w;
+  }
+  var e = 0; for (i = 0; i < n; i++) e += I[i] * I[i];
+  return { i: I, q: Q, energy: e };
+}
+
+function correlateProfile(rx, rxStart, tplI, tplQ, lagStart, lagCount, stride) {
+  stride = stride || 1;
+  var n = tplI.length, out = new Float32Array(lagCount), l, i, e = 0;
+  for (i = 0; i < n; i++) e += tplI[i] * tplI[i];
+  var norm = 1 / (e || 1);
+  for (l = 0; l < lagCount; l++) {
+    var off = rxStart + lagStart + l * stride, si = 0, sq = 0;
+    for (i = 0; i < n; i++) {
+      var s = rx[off + i];
+      si += s * tplI[i]; sq += s * tplQ[i];
+    }
+    out[l] = Math.sqrt(si * si + sq * sq) * norm;
+  }
+  return out;
+}
+
+function findAnchor(rx, rxStart, tplI, tplQ, periodSamples) {
+  var step = 4;
+  var coarseN = Math.floor(periodSamples / step);
+  var coarse = correlateProfile(rx, rxStart, tplI, tplQ, 0, coarseN, step);
+  var bi = 0, i;
+  for (i = 1; i < coarse.length; i++) if (coarse[i] > coarse[bi]) bi = i;
+  var c = bi * step;
+  var from = Math.max(0, c - step), to = Math.min(periodSamples - 1, c + step);
+  var fine = correlateProfile(rx, rxStart, tplI, tplQ, from, to - from + 1, 1);
+  var fi = 0;
+  for (i = 1; i < fine.length; i++) if (fine[i] > fine[fi]) fi = i;
+  return from + fi;
+}
+
+function profileDeltaAbs(cur, bg) {
+  var out = new Float32Array(cur.length);
+  for (var i = 0; i < cur.length; i++) out[i] = Math.abs(cur[i] - bg[i]);
+  return out;
+}
+function sumAbs(arr) { var s = 0; for (var i = 0; i < arr.length; i++) s += Math.abs(arr[i]); return s; }
+
+function downsampleProfile(profile, maxBins) {
+  var len = profile.length;
+  if (len <= maxBins) {
+    var copy = new Float32Array(len);
+    for (var i = 0; i < len; i++) copy[i] = profile[i];
+    return { values: copy, step: 1 };
+  }
+  var step = Math.ceil(len / maxBins);
+  var n = Math.ceil(len / step);
+  var out = new Float32Array(n);
+  for (var k = 0; k < n; k++) {
+    var from = k * step, to = Math.min(len, from + step), s = 0;
+    for (var j = from; j < to; j++) s += profile[j];
+    out[k] = s / (to - from);
+  }
+  return { values: out, step: step };
+}
+
+function meanVector(vectors) {
+  if (!vectors.length) return null;
+  var n = vectors[0].length, out = new Float32Array(n), i, j;
+  for (i = 0; i < vectors.length; i++)
+    for (j = 0; j < n; j++) out[j] += vectors[i][j];
+  for (j = 0; j < n; j++) out[j] /= vectors.length;
+  return out;
+}
+function euclidDist(a, b) {
+  var s = 0;
+  for (var i = 0; i < a.length; i++) { var d = a[i] - b[i]; s += d * d; }
+  return Math.sqrt(s);
+}
+function vecNorm(v) { var s = 0; for (var i = 0; i < v.length; i++) s += v[i] * v[i]; return Math.sqrt(s); }
+function normalized(v) {
+  var n = vecNorm(v), out = new Float32Array(v.length);
+  if (n === 0) return out;
+  for (var i = 0; i < v.length; i++) out[i] = v[i] / n;
+  return out;
+}
+function concatVec(a, b) {
+  var out = new Float32Array(a.length + b.length);
+  out.set(a, 0); out.set(b, a.length);
+  return out;
+}
+
+/* Feature builders for one sample {left: profile58, right: profile58}.
+   'concat-blocknorm' is the predeclared primary: each source block is
+   L2-normalized before concatenation so the weaker source (likely the
+   earpiece) gets an equal voice instead of being drowned by the louder
+   one. 'concat-raw' keeps raw magnitudes. 'left' / 'right' are the
+   single-source baselines that show whether combining helps at all. */
+function sampleFeature(sample, mode) {
+  if (mode === 'left') return sample.left;
+  if (mode === 'right') return sample.right;
+  if (mode === 'concat-raw') return concatVec(sample.left, sample.right);
+  return concatVec(normalized(sample.left), normalized(sample.right));
+}
+
+var CONDITIONS = ['left', 'right', 'none'];
+
+/* Leave-one-out nearest-centroid accuracy over samples
+   [{condition, left, right}]. Returns null until every condition
+   has at least 2 samples. */
+function looAccuracy(samples, mode) {
+  var byCond = { left: [], right: [], none: [] }, i;
+  for (i = 0; i < samples.length; i++) byCond[samples[i].condition].push(i);
+  for (i = 0; i < CONDITIONS.length; i++)
+    if (byCond[CONDITIONS[i]].length < 2) return null;
+  var correct = 0, confusion = {};
+  for (i = 0; i < CONDITIONS.length; i++) {
+    confusion[CONDITIONS[i]] = { left: 0, right: 0, none: 0 };
+  }
+  for (var s = 0; s < samples.length; s++) {
+    var feat = sampleFeature(samples[s], mode);
+    var best = null, bestD = Infinity;
+    for (var c = 0; c < CONDITIONS.length; c++) {
+      var cond = CONDITIONS[c], others = [];
+      for (var k = 0; k < byCond[cond].length; k++) {
+        var idx = byCond[cond][k];
+        if (idx !== s) others.push(sampleFeature(samples[idx], mode));
+      }
+      var d = euclidDist(feat, meanVector(others));
+      if (d < bestD) { bestD = d; best = cond; }
+    }
+    confusion[samples[s].condition][best]++;
+    if (best === samples[s].condition) correct++;
+  }
+  return { correct: correct, total: samples.length,
+           accuracy: samples.length ? correct / samples.length : 0,
+           confusion: confusion };
+}
+
+function FrameGate() { this.lastStartAbs = null; this.seq = 0; }
+FrameGate.prototype.offer = function (startAbs) {
+  if (this.lastStartAbs !== null && startAbs === this.lastStartAbs) return 0;
+  this.lastStartAbs = startAbs;
+  this.seq++;
+  return this.seq;
+};
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    SPEED_OF_SOUND_CM: SPEED_OF_SOUND_CM,
+    makeChirpPair: makeChirpPair,
+    correlateProfile: correlateProfile,
+    findAnchor: findAnchor,
+    profileDeltaAbs: profileDeltaAbs,
+    sumAbs: sumAbs,
+    downsampleProfile: downsampleProfile,
+    meanVector: meanVector,
+    euclidDist: euclidDist,
+    normalized: normalized,
+    sampleFeature: sampleFeature,
+    looAccuracy: looAccuracy,
+    CONDITIONS: CONDITIONS,
+    FrameGate: FrameGate
+  };
+}
+
+/* ============================================================
+   Browser wiring (iOS Safari)
+   ============================================================ */
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var startBtn = $('startBtn'), bgBtn = $('bgBtn'), copyBtn = $('copyBtn'), statusEl = $('status');
+
+  var CHIRP_MS = 50, SLOT_MS = 100, PERIOD_MS = 200, TX_GAIN = 0.9;
+  var MIN_BIN = 10, PROFILE_BINS = 290, DS_MAXBINS = 60;
+  var SAMPLES_PER_COND = 5, CAPTURE_MS = 2000;
+  var COND_LABELS = { left: '左手', right: '右手', none: '手なし' };
+
+  var S = {
+    running: false, fs: 48000, f0: 18000, f1: 22000,
+    chirpUp: null, chirpDown: null, chirpN: 0, periodN: 0, segLen: 0,
+    ctx: null, micStream: null, micSource: null, procNode: null,
+    trackSettings: null, requestedConstraints: null,
+    ring: null, ringLen: 0, writeAbs: 0,
+    anchorL: null, anchorR: null, peakL: null, peakR: null, lastAnchorCheck: 0,
+    bgL: null, bgR: null, bgSumL: null, bgSumR: null, bgN: 0,
+    state: 'idle', stateT0: 0,
+    curEnergyL: 0, curEnergyR: 0,
+    micMaxAbs: 0, micClipN: 0, micN: 0,
+    gate: null, watchWriteAbs: 0, watchLastProgress: 0, stalled: false,
+    stallCount: 0, recovering: false, recoveryCount: 0, lastRecoveryAt: 0,
+    capture: null, samples: [], startedAt: null
+  };
+
+  function setStatus(s) { statusEl.textContent = s; }
+  function round5(x) { return Math.round(x * 100000) / 100000; }
+  function binCm() { return SPEED_OF_SOUND_CM / (2 * S.fs); }
+
+  function orientationInfo() {
+    var angle = null;
+    try {
+      if (window.screen && screen.orientation && typeof screen.orientation.angle === 'number')
+        angle = screen.orientation.angle;
+      else if (typeof window.orientation === 'number') angle = window.orientation;
+    } catch (e) {}
+    return { angle: angle, innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+             landscape: window.innerWidth > window.innerHeight };
+  }
+  function refreshOrientation() {
+    var o = orientationInfo();
+    $('roOrient').textContent =
+      (o.landscape ? '横向き' : '縦向き') + '（' + o.innerWidth + 'x' + o.innerHeight +
+      (o.angle === null ? '' : ', angle=' + o.angle) + '）';
+    $('orientWarn').textContent = o.landscape ? '' :
+      '警告：縦向きです。横向きに回してから始めてください（このプローブは横置き前提です）';
+  }
+  window.addEventListener('resize', refreshOrientation);
+  window.addEventListener('orientationchange', refreshOrientation);
+  refreshOrientation();
+
+  function startTx() {
+    var buf = S.ctx.createBuffer(2, S.periodN, S.fs);
+    var slotN = Math.round(S.fs * SLOT_MS / 1000);
+    var dl = buf.getChannelData(0), dr = buf.getChannelData(1);
+    for (var i = 0; i < S.chirpN; i++) {
+      dl[i] = S.chirpUp.i[i];
+      dr[slotN + i] = S.chirpDown.i[i];
+    }
+    var src = S.ctx.createBufferSource();
+    src.buffer = buf; src.loop = true;
+    var g = S.ctx.createGain(); g.gain.value = TX_GAIN;
+    src.connect(g); g.connect(S.ctx.destination);
+    src.start();
+  }
+
+  function onAudioProcess(e) {
+    var input = e.inputBuffer.getChannelData(0);
+    var ring = S.ring, rl = S.ringLen;
+    for (var i = 0; i < input.length; i++) {
+      var v = input[i], a = v < 0 ? -v : v;
+      if (a > S.micMaxAbs) S.micMaxAbs = a;
+      if (a >= 0.999) S.micClipN++;
+      S.micN++;
+      ring[S.writeAbs % rl] = v;
+      S.writeAbs++;
+    }
+  }
+
+  function copySegment(segStartAbs) {
+    var seg = new Float32Array(S.segLen);
+    var ring = S.ring, rl = S.ringLen;
+    for (var i = 0; i < S.segLen; i++) seg[i] = ring[(segStartAbs + i) % rl];
+    return seg;
+  }
+  function latestSegmentInfo() {
+    if (S.writeAbs < S.segLen) return null;
+    var k = Math.floor((S.writeAbs - S.segLen) / S.periodN);
+    var startAbs = k * S.periodN;
+    return { seg: copySegment(startAbs), startAbs: startAbs };
+  }
+
+  function resumeAudioIfNeeded() {
+    try { if (S.ctx && S.ctx.state !== 'running') S.ctx.resume(); } catch (e) {}
+  }
+
+  function attemptStreamRecovery() {
+    if (S.recovering || !S.ctx || !navigator.mediaDevices) return;
+    S.recovering = true;
+    S.recoveryCount++;
+    S.lastRecoveryAt = performance.now();
+    resumeAudioIfNeeded();
+    navigator.mediaDevices.getUserMedia({ audio: S.requestedConstraints, video: false })
+      .then(function (stream) {
+        if (S.micStream) {
+          try {
+            var old = S.micStream.getTracks();
+            for (var i = 0; i < old.length; i++) old[i].stop();
+          } catch (e) {}
+        }
+        S.micStream = stream;
+        var track = stream.getAudioTracks()[0];
+        if (track && track.getSettings) S.trackSettings = track.getSettings();
+        var src = S.ctx.createMediaStreamSource(stream);
+        if (S.micSource) { try { S.micSource.disconnect(); } catch (e) {} }
+        S.micSource = src;
+        src.connect(S.procNode);
+        S.anchorL = null; S.anchorR = null;
+        S.recovering = false;
+      }).catch(function () { S.recovering = false; });
+  }
+
+  function processTick() {
+    if (!S.running) return;
+    var now = performance.now();
+    if (S.writeAbs !== S.watchWriteAbs) {
+      S.watchWriteAbs = S.writeAbs;
+      S.watchLastProgress = now;
+      if (S.stalled) { S.stalled = false; $('audioWarn').textContent = ''; }
+    } else if (now - S.watchLastProgress > 1500) {
+      if (!S.stalled) { S.stalled = true; S.stallCount++; }
+      if (!S.recovering && now - S.lastRecoveryAt > 3000) attemptStreamRecovery();
+      $('audioWarn').textContent = '警告：音声入力が止まったため自動復帰を試みています…';
+    }
+    var info = latestSegmentInfo();
+    if (info) {
+      var seq = S.gate.offer(info.startAbs);
+      if (seq > 0) processFrame(info.seg, seq, now);
+    }
+    if (S.capture) {
+      var remain = Math.max(0, S.capture.endsAt - now);
+      setStatus('「' + COND_LABELS[S.capture.condition] + '」サンプリング中… 残り ' +
+                (remain / 1000).toFixed(1) + '秒（そのまま静止）');
+      if (remain <= 0) finishCapture();
+    }
+  }
+
+  function processFrame(seg, seq, now) {
+    if (S.anchorL === null)
+      S.anchorL = findAnchor(seg, 0, S.chirpUp.i, S.chirpUp.q, S.periodN);
+    if (S.anchorR === null)
+      S.anchorR = findAnchor(seg, 0, S.chirpDown.i, S.chirpDown.q, S.periodN);
+    if (now - S.lastAnchorCheck > 3000) {
+      // track slow direct-path drift in a small window around each anchor
+      S.lastAnchorCheck = now;
+      var pairs = [[S.chirpUp, 'anchorL'], [S.chirpDown, 'anchorR']];
+      for (var pi = 0; pi < pairs.length; pi++) {
+        var tpl = pairs[pi][0], key = pairs[pi][1];
+        var from = Math.max(0, S[key] - 30);
+        var win = correlateProfile(seg, 0, tpl.i, tpl.q, from, 61, 1);
+        var bi = 0;
+        for (var wi = 1; wi < win.length; wi++) if (win[wi] > win[bi]) bi = wi;
+        if (Math.abs(from + bi - S[key]) >= 2) S[key] = from + bi;
+      }
+    }
+
+    var peakL = correlateProfile(seg, 0, S.chirpUp.i, S.chirpUp.q, S.anchorL, 1, 1)[0];
+    var peakR = correlateProfile(seg, 0, S.chirpDown.i, S.chirpDown.q, S.anchorR, 1, 1)[0];
+    S.peakL = S.peakL === null ? peakL : S.peakL * 0.8 + peakL * 0.2;
+    S.peakR = S.peakR === null ? peakR : S.peakR * 0.8 + peakR * 0.2;
+
+    var profL = correlateProfile(seg, 0, S.chirpUp.i, S.chirpUp.q, S.anchorL + MIN_BIN, PROFILE_BINS, 1);
+    var profR = correlateProfile(seg, 0, S.chirpDown.i, S.chirpDown.q, S.anchorR + MIN_BIN, PROFILE_BINS, 1);
+
+    if (S.state === 'bg') {
+      if (!S.bgSumL) {
+        S.bgSumL = new Float32Array(PROFILE_BINS);
+        S.bgSumR = new Float32Array(PROFILE_BINS);
+        S.bgN = 0;
+      }
+      for (var j = 0; j < PROFILE_BINS; j++) { S.bgSumL[j] += profL[j]; S.bgSumR[j] += profR[j]; }
+      S.bgN++;
+      setStatus('背景取得中… そのまま両手を離してください (' + S.bgN + '/12)');
+      if (S.bgN >= 12) {
+        S.bgL = new Float32Array(PROFILE_BINS);
+        S.bgR = new Float32Array(PROFILE_BINS);
+        for (var k = 0; k < PROFILE_BINS; k++) {
+          S.bgL[k] = S.bgSumL[k] / S.bgN;
+          S.bgR[k] = S.bgSumR[k] / S.bgN;
+        }
+        S.bgSumL = null; S.bgSumR = null;
+        S.state = 'ready';
+        setStatus('準備完了。サンプルボタンを押してください');
+        enableSampleButtons(true);
+        copyBtn.disabled = false;
+        updateJson();
+      }
+      return;
+    }
+    if (!S.bgL || !S.bgR) return;
+
+    var deltaL = profileDeltaAbs(profL, S.bgL);
+    var deltaR = profileDeltaAbs(profR, S.bgR);
+    S.curEnergyL = sumAbs(deltaL);
+    S.curEnergyR = sumAbs(deltaR);
+
+    if (S.capture) {
+      var cap = S.capture;
+      for (var m = 0; m < PROFILE_BINS; m++) { cap.sumL[m] += deltaL[m]; cap.sumR[m] += deltaR[m]; }
+      if (cap.frameStart === null) cap.frameStart = seq;
+      cap.frameEnd = seq;
+      cap.n++;
+    }
+    refreshReadout();
+  }
+
+  function refreshReadout() {
+    $('roPeakL').textContent = S.peakL === null ? '-' : S.peakL.toFixed(4);
+    $('roPeakR').textContent = S.peakR === null ? '-' : S.peakR.toFixed(4);
+    $('roPeakRatio').textContent =
+      (S.peakL && S.peakR !== null) ? (S.peakR / S.peakL).toFixed(3) : '-';
+    $('roEnergyL').textContent = S.curEnergyL.toFixed(4);
+    $('roEnergyR').textContent = S.curEnergyR.toFixed(4);
+    $('roMicMax').textContent = S.micMaxAbs.toFixed(4);
+  }
+
+  function enableSampleButtons(on) {
+    var btns = document.querySelectorAll('button.sample');
+    for (var i = 0; i < btns.length; i++) btns[i].disabled = !on;
+  }
+  function refreshSampleUI() {
+    var counts = { left: 0, right: 0, none: 0 };
+    for (var i = 0; i < S.samples.length; i++) counts[S.samples[i].condition]++;
+    var btns = document.querySelectorAll('button.sample');
+    for (var b = 0; b < btns.length; b++) {
+      var cond = btns[b].getAttribute('data-cond');
+      btns[b].querySelector('[data-prog]').textContent =
+        counts[cond] + '/' + SAMPLES_PER_COND;
+      if (counts[cond] >= SAMPLES_PER_COND) btns[b].classList.add('done');
+      else btns[b].classList.remove('done');
+    }
+    return counts;
+  }
+
+  function startCapture(condition) {
+    resumeAudioIfNeeded();
+    S.capture = {
+      condition: condition,
+      endsAt: performance.now() + CAPTURE_MS,
+      sumL: new Float32Array(PROFILE_BINS),
+      sumR: new Float32Array(PROFILE_BINS),
+      n: 0, frameStart: null, frameEnd: null
+    };
+    enableSampleButtons(false);
+  }
+
+  function finishCapture() {
+    var cap = S.capture;
+    S.capture = null;
+    enableSampleButtons(true);
+    // 2s at 200ms period = 10 frames expected; fewer than a quarter
+    // means the input stalled and this sample must not be trusted.
+    if (cap.n < 3) {
+      setStatus('測定失敗（フレーム不足 ' + cap.n + '）。もう一度取り直してください');
+      updateJson();
+      return;
+    }
+    var meanL = new Float32Array(PROFILE_BINS), meanR = new Float32Array(PROFILE_BINS);
+    for (var i = 0; i < PROFILE_BINS; i++) {
+      meanL[i] = cap.sumL[i] / cap.n;
+      meanR[i] = cap.sumR[i] / cap.n;
+    }
+    var dsL = downsampleProfile(meanL, DS_MAXBINS);
+    var dsR = downsampleProfile(meanR, DS_MAXBINS);
+    S.samples.push({
+      condition: cap.condition,
+      left: dsL.values, right: dsR.values,
+      energyLeft: round5(sumAbs(dsL.values)),
+      energyRight: round5(sumAbs(dsR.values)),
+      frames: cap.n, frameStart: cap.frameStart, frameEnd: cap.frameEnd
+    });
+    var counts = refreshSampleUI();
+    setStatus('「' + COND_LABELS[cap.condition] + '」' + counts[cap.condition] + '/' +
+              SAMPLES_PER_COND + ' 取得。手を離して置き直してから次をどうぞ');
+    refreshLoo();
+    updateJson();
+  }
+
+  function looAll() {
+    return {
+      primary: looAccuracy(S.samples, 'concat-blocknorm'),
+      concatRaw: looAccuracy(S.samples, 'concat-raw'),
+      leftOnly: looAccuracy(S.samples, 'left'),
+      rightOnly: looAccuracy(S.samples, 'right')
+    };
+  }
+  function fmtLoo(r) {
+    return r ? (Math.round(r.accuracy * 100) + '%（' + r.correct + '/' + r.total + '）') : '-';
+  }
+  function refreshLoo() {
+    var r = looAll();
+    if (!r.primary) {
+      $('looResult').textContent = 'まだ計算できません（各条件2回以上で自動計算）';
+      return;
+    }
+    $('looResult').innerHTML =
+      '<table><tr><th>方式</th><th>正答率（leave-one-out）</th></tr>' +
+      '<tr><td>両音源・同等結合（主判定）</td><td>' + fmtLoo(r.primary) + '</td></tr>' +
+      '<tr><td>両音源・素の結合</td><td>' + fmtLoo(r.concatRaw) + '</td></tr>' +
+      '<tr><td>左音源だけ</td><td>' + fmtLoo(r.leftOnly) + '</td></tr>' +
+      '<tr><td>右音源だけ</td><td>' + fmtLoo(r.rightOnly) + '</td></tr></table>';
+  }
+
+  function buildJson() {
+    var samples = [];
+    for (var i = 0; i < S.samples.length; i++) {
+      var s = S.samples[i];
+      samples.push({
+        condition: s.condition,
+        energyLeft: s.energyLeft, energyRight: s.energyRight,
+        frames: s.frames, frameStart: s.frameStart, frameEnd: s.frameEnd,
+        profileLeft58: Array.prototype.map.call(s.left, round5),
+        profileRight58: Array.prototype.map.call(s.right, round5)
+      });
+    }
+    return {
+      version: 'stereo-probe-1',
+      createdAt: new Date().toISOString(),
+      placement: 'landscape-flat',
+      orientation: orientationInfo(),
+      chirp: { leftChannel: 'up', rightChannel: 'down',
+               f0: S.f0, f1: S.f1, chirpMs: CHIRP_MS, slotMs: SLOT_MS,
+               periodMs: PERIOD_MS, txGain: TX_GAIN },
+      directPeak: { left: S.peakL === null ? null : round5(S.peakL),
+                    right: S.peakR === null ? null : round5(S.peakR),
+                    ratioRightOverLeft: (S.peakL && S.peakR !== null) ?
+                      round5(S.peakR / S.peakL) : null },
+      anchorLagSamples: { left: S.anchorL, right: S.anchorR },
+      profile: { bins: 58, startCm: round5((MIN_BIN + 2) * binCm()),
+                 stepCm: round5(binCm() * 5) },
+      loo: looAll(),
+      samples: samples,
+      environment: {
+        userAgent: navigator.userAgent,
+        sampleRate: S.fs,
+        micInput: { maxAbs: round5(S.micMaxAbs),
+                    clipRate: S.micN ? S.micClipN / S.micN : 0, samples: S.micN },
+        audioRequested: S.requestedConstraints,
+        audioTrackSettings: S.trackSettings
+      },
+      diagnostics: {
+        frameSeq: S.gate ? S.gate.seq : 0,
+        audioStallCount: S.stallCount,
+        streamReacquireCount: S.recoveryCount
+      }
+    };
+  }
+  function updateJson() { $('jsonOut').textContent = JSON.stringify(buildJson(), null, 2); }
+
+  function resetAll() {
+    S.samples = [];
+    S.capture = null;
+    S.bgL = null; S.bgR = null; S.bgSumL = null; S.bgSumR = null; S.bgN = 0;
+    S.anchorL = null; S.anchorR = null; S.peakL = null; S.peakR = null;
+    S.gate = new FrameGate();
+    refreshSampleUI();
+    refreshLoo();
+  }
+
+  function start() {
+    startBtn.disabled = true;
+    setStatus('許可を待っています…');
+    var AC = window.AudioContext || window.webkitAudioContext;
+    S.ctx = new AC();
+    S.fs = S.ctx.sampleRate;
+    S.f1 = Math.min(22000, S.fs * 0.46);
+    S.f0 = Math.min(18000, S.fs * 0.40);
+    S.chirpUp = makeChirpPair(S.fs, S.f0, S.f1, CHIRP_MS / 1000);
+    S.chirpDown = makeChirpPair(S.fs, S.f1, S.f0, CHIRP_MS / 1000);
+    S.chirpN = S.chirpUp.i.length;
+    S.periodN = Math.round(S.fs * PERIOD_MS / 1000);
+    S.segLen = S.periodN + S.chirpN + 320;
+    S.ringLen = S.fs * 4;
+    S.ring = new Float32Array(S.ringLen);
+    $('roFs').textContent = S.fs;
+    S.requestedConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    navigator.mediaDevices.getUserMedia({ audio: S.requestedConstraints, video: false })
+      .then(function (stream) {
+        S.micStream = stream;
+        var track = stream.getAudioTracks()[0];
+        if (track && track.getSettings) {
+          S.trackSettings = track.getSettings();
+          var ts = S.trackSettings;
+          $('roConstraints').textContent =
+            'echoCancellation=' + ts.echoCancellation +
+            ', noiseSuppression=' + ts.noiseSuppression +
+            ', autoGainControl=' + ts.autoGainControl +
+            (ts.sampleRate ? ', trackSampleRate=' + ts.sampleRate : '') +
+            (ts.channelCount ? ', channels=' + ts.channelCount : '');
+        }
+        var mic = S.ctx.createMediaStreamSource(stream);
+        var proc = S.ctx.createScriptProcessor(4096, 1, 1);
+        proc.onaudioprocess = onAudioProcess;
+        S.micSource = mic; S.procNode = proc;
+        var mute = S.ctx.createGain(); mute.gain.value = 0;
+        mic.connect(proc); proc.connect(mute); mute.connect(S.ctx.destination);
+        if (S.ctx.state === 'suspended') S.ctx.resume();
+        startTx();
+        S.gate = new FrameGate();
+        S.watchWriteAbs = S.writeAbs;
+        S.watchLastProgress = performance.now();
+        S.stalled = false; S.stallCount = 0;
+        $('audioWarn').textContent = '';
+        S.running = true;
+        S.startedAt = new Date();
+        S.state = 'settle'; S.stateT0 = performance.now();
+        setStatus('開始しました。両手をスマホから離してください（背景取得の準備中）');
+        bgBtn.disabled = false;
+        refreshOrientation();
+        setInterval(function () {
+          if (S.state === 'settle' && performance.now() - S.stateT0 > 600) {
+            S.state = 'bg'; S.bgSumL = null; S.bgSumR = null; S.bgN = 0;
+          }
+          processTick();
+        }, 70);
+        updateJson();
+      }).catch(function (err) {
+        setStatus('開始に失敗しました: ' + err.name + ' ' + err.message +
+                  '（https で開いているか、マイク許可を確認してください）');
+        startBtn.disabled = false;
+      });
+  }
+
+  startBtn.addEventListener('click', start);
+  bgBtn.addEventListener('click', function () {
+    if (!S.running) return;
+    resetAll();
+    enableSampleButtons(false);
+    copyBtn.disabled = true;
+    S.state = 'settle'; S.stateT0 = performance.now();
+    setStatus('背景を取り直します（サンプルもリセットされました）。両手を離してください');
+    updateJson();
+  });
+  var sampleBtns = document.querySelectorAll('button.sample');
+  for (var i = 0; i < sampleBtns.length; i++) {
+    sampleBtns[i].addEventListener('click', function () {
+      if (S.state !== 'ready' || S.capture) return;
+      var cond = this.getAttribute('data-cond');
+      var counts = refreshSampleUI();
+      if (counts[cond] >= SAMPLES_PER_COND) {
+        setStatus('「' + COND_LABELS[cond] + '」は完了しています（取り直す場合は背景を取り直してください）');
+        return;
+      }
+      startCapture(cond);
+    });
+  }
+  copyBtn.addEventListener('click', function () {
+    var text = JSON.stringify(buildJson(), null, 2);
+    $('jsonOut').textContent = text;
+    function done() { setStatus('結果JSONをコピーしました'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  });
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+})();
+}
+</script>
+</body>
+</html>
