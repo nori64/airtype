@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-<title>超音波ゾーン分類テスト v4.1（配置A専用）</title>
+<title>超音波ゾーン分類テスト v4.2（配置A専用）</title>
 <style>
   body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 12px; color: #111; background: #fafafa; }
   h1 { font-size: 18px; margin: 4px 0 8px; }
@@ -34,13 +34,14 @@
 </style>
 </head>
 <body>
-<h1>超音波ゾーン分類テスト v4.1</h1>
+<h1>超音波ゾーン分類テスト v4.2</h1>
 <div class="notes">
   ・配置A（ベタ置き）専用です。スマホは机に画面を上にしてベタ置きし、充電口のある下辺を自分の方に向けてください<br>
   ・高い音がかすかに聞こえる場合があります。イヤホンを外してスピーカーで使ってください<br>
   ・手の置き場所は、スマホの下辺の前方の机の上、距離はホームポジションの感覚で約10〜15cm です<br>
   ・左／中央／右は、スマホの下辺を3等分した位置が目安です<br>
-  ・開始したら、背景取得が終わるまで手をスマホから離してください
+  ・開始したら、背景取得が終わるまで手をスマホから離してください<br>
+  ・出題は画面表示のみです（読み上げはありません）
 </div>
 
 <p><button id="startBtn" class="primary">開始（マイク・モーション許可）</button>
@@ -80,7 +81,7 @@
 
 <p><button id="copyBtn" disabled>結果JSONをコピー</button></p>
 <pre id="jsonOut">{}</pre>
-<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、静止時の背景を差し引いた変化分プロファイル（58ビン）でゾーンを分類します。分類は、較正サンプルの平均プロファイル（重心）に対する正規化ユークリッド距離が最小のゾーンを予測とし、プロファイルの総エネルギーが「手なし」較正から決めた閾値以下の場合は「手なし」と予測します（手の有無は形でなく量で判定するため）。タップのタイミング検出には振動チャンネルを使います（タップ音チャンネルは実測で検出ゼロだったため不使用）。</p>
+<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、静止時の背景を差し引いた変化分プロファイル（58ビン）でゾーンを分類します。分類は v4.2 から差分方式です：較正・試行の両プロファイルから「手なし」重心を差し引いた差分プロファイル同士を、正規化しないユークリッド距離の最近傍で判定します（全ゾーン共通の大きな反射成分に手の信号が埋もれる問題への対策で、エネルギーゲートは廃止しました）。音声入力が止まった場合は自動で取り直しを試み、それでもデータが取れなかった試行は「測定失敗」として集計から除外します。タップのタイミング検出には振動チャンネルを使います（タップ音チャンネルは実測で検出ゼロだったため不使用）。</p>
 
 <script>
 'use strict';
@@ -221,11 +222,23 @@ VibProcessor.prototype.meanIntervalMs = function () {
 /* ============================================================
    Zone classifier (pure, Node-testable)
    Zones: 'left' | 'center' | 'right' | 'none'
-   - Hand zones are separated by profile SHAPE: L2-normalized
-     Euclidean distance to each zone centroid (nearest wins).
-   - 'none' is separated by profile ENERGY (total amount), because
-     a no-hand profile has no stable shape, only near-zero noise:
-     if energy <= noneThreshold the prediction is 'none'.
+   v4.2 (current): DIFFERENCE-space classifier. Field run 2 showed
+   the raw profiles are dominated by a large reflection component
+   common to all zones, which buries the small hand signal. Both
+   calibration centroids and trial profiles are therefore reduced
+   by the 'none' centroid (clamped at 0) and compared in that
+   difference space. All four zones - including 'none', whose
+   difference centroid is ~the zero vector - are decided by the
+   same nearest-neighbour rule using the UNNORMALIZED Euclidean
+   distance: L2 normalization would divide by the near-zero norm
+   of the 'none' difference centroid and amplify pure noise into
+   a full-strength "shape", while the raw distance is numerically
+   stable and naturally places near-zero difference profiles
+   closest to the 'none' centroid. The v4.1 energy gate is gone.
+   The legacy v4.1 classifier below (classifyProfile +
+   computeNoneThreshold) is kept only so offline simulations can
+   compare old vs new on the same synthetic data; the page no
+   longer uses it.
    ============================================================ */
 var ZONES = ['left', 'center', 'right', 'none'];
 var HAND_ZONES = ['left', 'center', 'right'];
@@ -285,6 +298,56 @@ function classifyProfile(profile, centroids, noneThreshold) {
     if (d < bestD) { bestD = d; best = z; }
   }
   return { predicted: best, by: 'norm-euclid', energy: energy, similarities: sims, distances: dists };
+}
+/* Difference profile: profile minus a baseline profile (normally the
+   'none' centroid), clamped at 0. Removes the reflection component
+   common to every zone so the hand-specific part stands out. */
+function subtractBaseline(profile, baseline) {
+  var out = new Float32Array(profile.length);
+  for (var i = 0; i < profile.length; i++) {
+    var d = profile[i] - (baseline ? baseline[i] : 0);
+    out[i] = d > 0 ? d : 0;
+  }
+  return out;
+}
+/* Difference-space centroids for all zones: each zone centroid minus
+   the 'none' centroid, clamped at 0. The 'none' entry is ~zero. */
+function buildDiffCentroids(centroids) {
+  if (!centroids || !centroids.none) return null;
+  var out = {}, i;
+  for (i = 0; i < ZONES.length; i++)
+    out[ZONES[i]] = subtractBaseline(centroids[ZONES[i]], centroids.none);
+  return out;
+}
+/* Plain (unnormalized) Euclidean distance. */
+function euclidDist(a, b) {
+  var s = 0;
+  for (var i = 0; i < a.length; i++) {
+    var d = a[i] - b[i];
+    s += d * d;
+  }
+  return Math.sqrt(s);
+}
+/* v4.2 classifier: nearest difference centroid by raw Euclidean
+   distance over ALL zones (no energy gate, no normalization).
+   Returns the raw profile sum as 'energy' (same meaning as v4.1)
+   plus 'diffEnergy', the sum of the difference profile. */
+function classifyDiffProfile(profile, centroids, diffCentroids) {
+  var diff = subtractBaseline(profile, centroids ? centroids.none : null);
+  var sims = {}, dists = {}, best = null, bestD = Infinity, z, i;
+  for (i = 0; i < ZONES.length; i++) {
+    z = ZONES[i];
+    if (!diffCentroids || !diffCentroids[z]) continue;
+    var d = euclidDist(diff, diffCentroids[z]);
+    dists[z] = d;
+    sims[z] = cosineSim(diff, diffCentroids[z]);
+    if (d < bestD) { bestD = d; best = z; }
+  }
+  return {
+    predicted: best, by: 'diff-euclid',
+    energy: vecSum(profile), diffEnergy: vecSum(diff),
+    similarities: sims, distances: dists
+  };
 }
 /* Median of a numeric array (0 for empty). Used for the tap baseline so a
    single outlier sample (e.g. a hand-placement bump) cannot poison it. */
@@ -355,6 +418,7 @@ function buildConfusionMatrix(trials) {
     for (j = 0; j < ZONES.length; j++) m[ZONES[i]][ZONES[j]] = 0;
   }
   for (i = 0; i < trials.length; i++) {
+    if (trials[i].failed) continue; // measurement failures are excluded
     if (m[trials[i].target] && typeof m[trials[i].target][trials[i].predicted] === 'number')
       m[trials[i].target][trials[i].predicted]++;
   }
@@ -396,6 +460,10 @@ if (typeof module !== 'undefined' && module.exports) {
     normEuclidDist: normEuclidDist,
     computeNoneThreshold: computeNoneThreshold,
     classifyProfile: classifyProfile,
+    subtractBaseline: subtractBaseline,
+    buildDiffCentroids: buildDiffCentroids,
+    euclidDist: euclidDist,
+    classifyDiffProfile: classifyDiffProfile,
     medianOf: medianOf,
     tapDetected: tapDetected,
     FrameGate: FrameGate,
@@ -419,7 +487,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   var MIN_BIN = 10, PROFILE_BINS = 290; // ~3.6cm .. ~107cm at 48kHz
   var DS_MAXBINS = 60; // downsampled to 58 bins, same as probe v3
   var CALIB_PER_ZONE = 6, CALIB_MS = 2000;
-  var JUDGE_MS = 800, TAP_MS = 3000, TAP_CHECKS = 5;
+  var JUDGE_MS = 2000, TAP_MS = 3000, TAP_CHECKS = 5;
+  var MIN_FRAME_FRACTION = 0.25; // a capture with fewer new frames than this is a measurement failure
   var TOTAL_TRIALS = 30;
   var TRIAL_COUNTS = { left: 8, center: 8, right: 7, none: 7 };
   var ZONE_LABELS = { left: '左', center: '中央', right: '右', none: '手なし' };
@@ -428,7 +497,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     running: false, fs: 48000,
     f0: 18000, f1: 22000,
     chirp: null, chirpN: 0, periodN: 0, segLen: 0,
-    ctx: null, micStream: null, trackSettings: null, requestedConstraints: null,
+    ctx: null, micStream: null, micSource: null, procNode: null, trackSettings: null, requestedConstraints: null,
     ring: null, ringLen: 0, writeAbs: 0,
     anchor: null, lastAnchorCheck: 0,
     bg: null, noiseFloor: null,
@@ -440,9 +509,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     micMaxAbs: 0, micClipN: 0, micN: 0,
     gate: null, // FrameGate: only NEW segments become numbered frames
     watchWriteAbs: 0, watchLastProgress: 0, stalled: false, stallCount: 0,
+    recovering: false, recoveryCount: 0, lastRecoveryAt: 0,
     capture: null, // {kind:'calib'|'judge'|'tap', zone, endsAt, acc:CaptureAccumulator, vibSumSq, vibMax, vibN}
     calib: null, // {zone: {samples: [{profile, energy, vibMax, vibRms}]}}
-    centroids: null, noneThreshold: 0, tapBaseline: 0,
+    centroids: null, diffCentroids: null, tapBaseline: 0,
     profileMeta: null, // {binCount, startCm, stepCm}
     test: null, // {sequence, idx, trials: [], tapChecksDone}
     tapChecks: [],
@@ -457,7 +527,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   function resetCalib() {
     S.calib = { left: { samples: [] }, center: { samples: [] }, right: { samples: [] }, none: { samples: [] } };
-    S.centroids = null; S.noneThreshold = 0; S.tapBaseline = 0;
+    S.centroids = null; S.diffCentroids = null; S.tapBaseline = 0;
     S.test = null; S.tapChecks = [];
   }
   resetCalib();
@@ -505,22 +575,56 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     try { if (S.ctx && S.ctx.state !== 'running') S.ctx.resume(); } catch (e) {}
   }
 
+  /* Re-acquire the microphone stream and reconnect it to the existing
+     ScriptProcessor chain (ring buffer, frame gate and write position
+     all carry on, so captures simply miss the stalled interval and
+     are later judged by their frame count). The direct-path anchor
+     is reset because a fresh stream may have a different latency. */
+  function attemptStreamRecovery() {
+    if (S.recovering || !S.ctx || !navigator.mediaDevices) return;
+    S.recovering = true;
+    S.recoveryCount++;
+    S.lastRecoveryAt = performance.now();
+    resumeAudioIfNeeded();
+    navigator.mediaDevices.getUserMedia({ audio: S.requestedConstraints, video: false })
+      .then(function (stream) {
+        if (S.micStream) {
+          try {
+            var old = S.micStream.getTracks();
+            for (var i = 0; i < old.length; i++) old[i].stop();
+          } catch (e) {}
+        }
+        S.micStream = stream;
+        var track = stream.getAudioTracks()[0];
+        if (track && track.getSettings) S.trackSettings = track.getSettings();
+        var src = S.ctx.createMediaStreamSource(stream);
+        if (S.micSource) { try { S.micSource.disconnect(); } catch (e) {} }
+        S.micSource = src;
+        src.connect(S.procNode);
+        S.anchor = null;
+        S.recovering = false;
+      }).catch(function () { S.recovering = false; });
+  }
+
   function processTick() {
     if (!S.running) return;
     var now = performance.now();
 
     /* Stall watchdog: if the mic write position stops advancing, the
-       audio input has stalled (on iOS, speechSynthesis reconfigures the
-       audio session and can interrupt the WebAudio capture; in v4 this
-       silently froze every test capture onto one stale segment). Warn
-       on screen and try to resume the context. */
+       audio input has stalled (on iOS the audio session can be
+       reconfigured under the page - in v4/v4.1 speechSynthesis did
+       this on every prompt and silently froze captures). Warn on
+       screen and auto-recover: resume the context AND re-acquire
+       the microphone stream. Speech output is removed in v4.2, but
+       the watchdog stays as a safety net for any other stall. */
     if (S.writeAbs !== S.watchWriteAbs) {
       S.watchWriteAbs = S.writeAbs;
       S.watchLastProgress = now;
       if (S.stalled) { S.stalled = false; $('audioWarn').textContent = ''; }
     } else if (now - S.watchLastProgress > 1500) {
-      if (!S.stalled) { S.stalled = true; S.stallCount++; resumeAudioIfNeeded(); }
-      $('audioWarn').textContent = '警告：音声入力が止まっています（新しいフレームが届いていません）。このままでは判定が凍結します。画面を一度タップするか、ページを開き直してください';
+      if (!S.stalled) { S.stalled = true; S.stallCount++; }
+      if (!S.recovering && now - S.lastRecoveryAt > 3000) attemptStreamRecovery();
+      $('audioWarn').textContent = '警告：音声入力が止まったため自動復帰を試みています…（復帰しない場合、その試行は測定失敗として記録されます）';
     }
 
     var info = latestSegmentInfo();
@@ -667,9 +771,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       for (var j = 0; j < S.calib[z].samples.length; j++) profs.push(S.calib[z].samples[j].profile);
       S.centroids[z] = meanVector(profs);
     }
-    var noneEnergies = [];
-    for (var k = 0; k < S.calib.none.samples.length; k++) noneEnergies.push(S.calib.none.samples[k].energy);
-    S.noneThreshold = computeNoneThreshold(noneEnergies);
+    /* v4.2: difference-space centroids (each zone centroid minus the
+       'none' centroid, clamped at 0) for the diff classifier. The
+       v4.1 energy gate (noneThreshold) is no longer computed. */
+    S.diffCentroids = buildDiffCentroids(S.centroids);
     /* Tap baseline: median vibMax of the 'none' samples only. Hand-zone
        samples contain hand placement/lift bumps (one reached 0.3753 in
        the first field run) that made the old all-zones maximum baseline
@@ -689,7 +794,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (n < CALIB_PER_ZONE) done = false;
     }
     $('calibState').textContent = done ?
-      '較正完了（重心と閾値を計算済み）。テストを開始できます' :
+      '較正完了（差分重心を計算済み）。テストを開始できます' :
       '較正は未完了です（全ゾーン ' + CALIB_PER_ZONE + '/' + CALIB_PER_ZONE + ' で完了）';
     if (done) finalizeCalibration();
   }
@@ -699,19 +804,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   /* ---------- test ---------- */
-  function speak(text) {
-    try {
-      if (!window.speechSynthesis) return;
-      window.speechSynthesis.cancel();
-      var u = new SpeechSynthesisUtterance(text);
-      u.lang = 'ja-JP'; u.rate = 1.15;
-      /* Speech output can interrupt the WebAudio capture session on iOS;
-         try to bring the capture context back as soon as speech ends. */
-      u.onend = function () { resumeAudioIfNeeded(); };
-      u.onerror = function () { resumeAudioIfNeeded(); };
-      window.speechSynthesis.speak(u);
-    } catch (e) {}
-  }
+  /* v4.2: speechSynthesis output is REMOVED entirely. On iOS, speaking
+     a prompt reconfigures the audio session and stops the WebAudio /
+     getUserMedia input; in the v4.1 field run 19 of 20 trials got no
+     data at all for exactly this reason. Prompts are display-only. */
   function startTest() {
     if (!calibComplete()) return;
     finalizeCalibration();
@@ -738,7 +834,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('tapInfo').textContent = '';
     judgeBtn.disabled = false;
     nextBtn.disabled = true;
-    speak(ZONE_LABELS[target]);
     setStatus('テスト中：問題 ' + (t.idx + 1) + ' / ' + TOTAL_TRIALS);
   }
   function countCorrect() {
@@ -747,12 +842,31 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     for (var i = 0; i < S.test.trials.length; i++) if (S.test.trials[i].correct) n++;
     return n;
   }
+  function validTrialCount() {
+    if (!S.test) return 0;
+    var n = 0;
+    for (var i = 0; i < S.test.trials.length; i++) if (!S.test.trials[i].failed) n++;
+    return n;
+  }
+  function failedTrialCount() {
+    if (!S.test) return 0;
+    return S.test.trials.length - validTrialCount();
+  }
+  /* Minimum new frames for a capture to count as a measurement. */
+  function minUsableFrames(durMs) {
+    return Math.max(2, Math.round(durMs / PERIOD_MS * MIN_FRAME_FRACTION));
+  }
   function finishJudge(cap) {
     var t = S.test; if (!t) return;
     var prof = captureMeanProfile58(cap);
     var target = t.sequence[t.idx];
-    var res = prof ? classifyProfile(prof, S.centroids, S.noneThreshold)
-                    : { predicted: 'none', by: 'no-data', energy: 0, similarities: {}, distances: {} };
+    /* A capture that collected (almost) no new frames - e.g. the mic
+       input stalled and auto-recovery did not revive it in time - is
+       a MEASUREMENT FAILURE, not a 'none' prediction: it is excluded
+       from the confusion matrix and the accuracy, and counted
+       separately in the result JSON. No judgement is made on no data. */
+    var failed = !prof || cap.acc.n < minUsableFrames(JUDGE_MS);
+    var res = failed ? null : classifyDiffProfile(prof, S.centroids, S.diffCentroids);
     var profArr = null;
     if (prof) {
       profArr = [];
@@ -766,12 +880,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var trial = {
       n: t.idx + 1,
       target: target,
-      predicted: res.predicted,
-      correct: res.predicted === target,
-      by: res.by,
-      energy: round5(res.energy),
-      similarities: mapRound(res.similarities),
-      distances: mapRound(res.distances),
+      predicted: failed ? null : res.predicted,
+      correct: !failed && res.predicted === target,
+      failed: failed,
+      by: failed ? 'no-data' : res.by,
+      energy: round5(failed ? (prof ? vecSum(prof) : 0) : res.energy),
+      diffEnergy: round5(failed ? 0 : res.diffEnergy),
+      similarities: mapRound(failed ? {} : res.similarities),
+      distances: mapRound(failed ? {} : res.distances),
       frameStart: cap.acc.frameStart,
       frameEnd: cap.acc.frameEnd,
       frameCount: cap.acc.n,
@@ -786,7 +902,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       fw.textContent = '';
     }
     var el = $('trialResult');
-    if (trial.correct) {
+    if (failed) {
+      el.textContent = '測定失敗（データが取れませんでした。集計から除外されます）';
+      el.className = 'ng';
+    } else if (trial.correct) {
       el.textContent = '正解（予測：' + ZONE_LABELS[trial.predicted] + '）';
       el.className = 'ok';
     } else {
@@ -794,10 +913,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       el.className = 'ng';
     }
     $('trialInfo').textContent = '問題 ' + (t.idx + 1) + ' / ' + TOTAL_TRIALS +
-      '（これまで ' + countCorrect() + ' / ' + t.trials.length + ' 正解）';
+      '（これまで ' + countCorrect() + ' / ' + validTrialCount() + ' 正解、測定失敗 ' + failedTrialCount() + '）';
     updateJson();
-    // Tap check: first TAP_CHECKS hand-zone trials get one tap window.
-    if (target !== 'none' && t.tapChecksDone < TAP_CHECKS) {
+    // Tap check: first TAP_CHECKS usable hand-zone trials get one tap window.
+    if (!failed && target !== 'none' && t.tapChecksDone < TAP_CHECKS) {
       t.tapChecksDone++;
       $('tapInfo').textContent = 'タップ確認：手を置いたまま、机を1回タップしてください（計測が始まります）';
       setTimeout(function () {
@@ -835,10 +954,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     judgeBtn.disabled = true; nextBtn.disabled = true;
     $('target').textContent = '終了';
     var correct = countCorrect();
-    var acc = t.trials.length ? correct / t.trials.length : 0;
+    var valid = validTrialCount();
+    var failedN = failedTrialCount();
+    var acc = valid ? correct / valid : 0;
     var cm = buildConfusionMatrix(t.trials);
     var html = '<h2>最終結果</h2><div class="readout">正答率: <b>' +
-      (acc * 100).toFixed(1) + '%</b>（' + correct + ' / ' + t.trials.length + '）' +
+      (acc * 100).toFixed(1) + '%</b>（' + correct + ' / ' + valid + '、測定失敗 ' + failedN + ' 件は除外）' +
       '　タップ検出: ' + S.tapChecks.filter(function (x) { return x.detected; }).length +
       ' / ' + S.tapChecks.length + ' 回成功</div>';
     html += '<h2>混同行列（行＝正解、列＝予測）</h2><table><tr><th>正解＼予測</th>';
@@ -854,8 +975,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
     html += '</table>';
     $('finalResult').innerHTML = html;
-    setStatus('テスト完了。正答率 ' + (acc * 100).toFixed(1) + '%。「結果JSONをコピー」で記録を保存してください');
-    speak('テスト終了');
+    setStatus('テスト完了。正答率 ' + (acc * 100).toFixed(1) + '%（測定失敗 ' + failedN + ' 件）。「結果JSONをコピー」で記録を保存してください');
     updateJson();
   }
   function mapRound(obj) {
@@ -871,8 +991,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     for (var i = 0; i < S.centroids[z].length; i++) out.push(round5(S.centroids[z][i]));
     return out;
   }
+  function centroidDiffJson(z) {
+    if (!S.diffCentroids || !S.diffCentroids[z]) return null;
+    var out = [];
+    for (var i = 0; i < S.diffCentroids[z].length; i++) out.push(round5(S.diffCentroids[z][i]));
+    return out;
+  }
   function buildJson() {
-    var calib = { samplesPerZone: CALIB_PER_ZONE, zones: {}, noneThreshold: round5(S.noneThreshold), tapVibBaseline: round4(S.tapBaseline) };
+    var calib = { samplesPerZone: CALIB_PER_ZONE, zones: {}, classifier: 'diff-centroid-euclid', tapVibBaseline: round4(S.tapBaseline) };
     for (var i = 0; i < ZONES.length; i++) {
       var z = ZONES[i];
       var samples = [];
@@ -883,7 +1009,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           frameStart: s.frameStart, frameEnd: s.frameEnd, frameCount: s.frameCount
         });
       }
-      calib.zones[z] = { sampleCount: samples.length, samples: samples, centroid: centroidJson(z) };
+      calib.zones[z] = { sampleCount: samples.length, samples: samples, centroid: centroidJson(z), centroidDiff: centroidDiffJson(z) };
     }
     if (S.profileMeta) {
       calib.profileBinCount = S.profileMeta.binCount;
@@ -896,15 +1022,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       test = {
         totalTrials: TOTAL_TRIALS,
         completedTrials: S.test.trials.length,
+        failedTrials: failedTrialCount(),
         correctCount: correct,
-        accuracy: S.test.trials.length ? correct / S.test.trials.length : null,
+        accuracy: validTrialCount() ? correct / validTrialCount() : null,
         confusionMatrix: buildConfusionMatrix(S.test.trials),
         trials: S.test.trials
       };
     }
     return {
       app: 'sonic-classify',
-      version: 4.1,
+      version: 4.2,
+      classifier: 'diff-centroid-euclid',
       createdAt: new Date().toISOString(),
       environment: {
         userAgent: navigator.userAgent,
@@ -929,7 +1057,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       binCm: binCm(),
       diagnostics: {
         frameSeq: S.gate ? S.gate.seq : 0,
-        audioStallCount: S.stallCount
+        audioStallCount: S.stallCount,
+        streamReacquireCount: S.recoveryCount
       },
       placement: 'flat',
       noiseFloor: S.noiseFloor,
@@ -1038,6 +1167,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       var mic = S.ctx.createMediaStreamSource(stream);
       var proc = S.ctx.createScriptProcessor(4096, 1, 1);
       proc.onaudioprocess = onAudioProcess;
+      S.micSource = mic; S.procNode = proc;
       var mute = S.ctx.createGain(); mute.gain.value = 0;
       mic.connect(proc); proc.connect(mute); mute.connect(S.ctx.destination);
       if (S.ctx.state === 'suspended') S.ctx.resume();
