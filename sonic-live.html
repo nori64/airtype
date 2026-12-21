@@ -1,0 +1,1439 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>超音波ゾーン リアルタイム検知 v5（配置A専用）</title>
+<style>
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 12px; color: #111; background: #fafafa; }
+  h1 { font-size: 18px; margin: 4px 0 8px; }
+  h2 { font-size: 14px; margin: 14px 0 6px; }
+  .notes { background: #fff3cd; border: 1px solid #e0c96a; border-radius: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.5; }
+  button { font-size: 15px; padding: 10px 14px; margin: 4px 4px 4px 0; border-radius: 8px; border: 1px solid #888; background: #fff; }
+  button:disabled { opacity: 0.4; }
+  button.primary { background: #0a6cff; color: #fff; border-color: #0a6cff; }
+  button.calib { display: block; width: 100%; text-align: left; margin: 6px 0; }
+  button.calib.done { background: #d9f2d9; border-color: #4a9e4a; }
+  #status { font-size: 14px; margin: 8px 0; font-weight: bold; }
+  .readout { font-size: 13px; line-height: 1.6; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 8px 10px; }
+  .readout b { display: inline-block; min-width: 5.5em; }
+  canvas { width: 100%; background: #111; border-radius: 6px; }
+  #profileCanvas { height: 150px; }
+  #target { font-size: 52px; font-weight: bold; text-align: center; padding: 18px 0; background: #fff; border: 2px solid #0a6cff; border-radius: 12px; margin: 8px 0; min-height: 64px; }
+  #trialResult { font-size: 17px; font-weight: bold; text-align: center; min-height: 24px; margin: 6px 0; }
+  #trialResult.ok { color: #1a8a1a; }
+  #trialResult.ng { color: #c02727; }
+  .warn { color: #c02727; font-weight: bold; font-size: 14px; margin: 4px 0; min-height: 0; }
+  table { border-collapse: collapse; font-size: 12px; width: 100%; background: #fff; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; text-align: right; }
+  th { background: #eee; }
+  td:first-child, th:first-child { text-align: left; }
+  td.diag { background: #d9f2d9; font-weight: bold; }
+  pre { font-size: 10px; white-space: pre-wrap; word-break: break-all; background: #f0f0f0; padding: 8px; border-radius: 6px; max-height: 220px; overflow: auto; }
+  .small { font-size: 12px; color: #555; }
+</style>
+</head>
+<body>
+<h1>超音波ゾーン リアルタイム検知 v5</h1>
+<div class="notes">
+  ・配置A（ベタ置き）専用です。スマホは机に画面を上にしてベタ置きし、充電口のある下辺を自分の方に向けてください<br>
+  ・高い音がかすかに聞こえる場合があります。イヤホンを外してスピーカーで使ってください<br>
+  ・手の置き場所は、スマホの下辺の前方の机の上、距離はホームポジションの感覚で約10〜15cm です<br>
+  ・左／中央／右は、スマホの下辺を3等分した位置が目安です<br>
+  ・開始したら、背景取得が終わるまで手をスマホから離してください<br>
+  ・出題は画面表示のみです（読み上げはありません）<br>
+  ・較正が終わったら「ライブ開始」でリアルタイム検知が始まります。手を置くと判定がその場で表示されるので、安定する置き方を探しながら試せます
+</div>
+
+<p><button id="startBtn" class="primary">開始（マイク・モーション許可）</button>
+<button id="bgBtn" disabled>背景を取り直す（較正・テストもリセット）</button></p>
+<div id="status">未開始</div>
+<div id="audioWarn" class="warn"></div>
+<div id="freezeWarn" class="warn"></div>
+
+<h2>チャンネル読み出し</h2>
+<div class="readout">
+  <div><b>超音波</b> モーションエネルギー現在値: <span id="roUltra">-</span> ／ ノイズフロア: <span id="roNoise">-</span></div>
+  <div><b>振動</b> 現在値: <span id="roVib">-</span> m/s² ／ 実測間隔: <span id="roVibInt">-</span> ms</div>
+  <div><b>マイク入力</b> 最大振幅: <span id="roMicMax">-</span> ／ クリップ率: <span id="roMicClip">-</span>（1.0に近い最大振幅と高いクリップ率は飽和のサイン）</div>
+  <div><b>環境</b> サンプルレート: <span id="roFs">-</span> Hz ／ 適用された音声制約: <span id="roConstraints">-</span></div>
+</div>
+
+<h2>超音波エコー変化分プロファイル（横軸＝距離の目安 cm）</h2>
+<canvas id="profileCanvas" width="680" height="300"></canvas>
+
+<h2>較正（ゾーンごとに「手を置いて静止」2秒 × 3回）</h2>
+<p class="small">ボタンを押すと2秒間サンプリングします。サンプルごとに、いったん手を離して置き直してください（置き直しのばらつきごと学習させるため）。「手なし」は手をスマホから離した状態で取ります。</p>
+<button class="calib" data-zone="left" disabled>左 に手を置いてサンプルを取る（<span data-prog="left">0/3</span>）</button>
+<button class="calib" data-zone="center" disabled>中央 に手を置いてサンプルを取る（<span data-prog="center">0/3</span>）</button>
+<button class="calib" data-zone="right" disabled>右 に手を置いてサンプルを取る（<span data-prog="right">0/3</span>）</button>
+<button class="calib" data-zone="none" disabled>手なし（手を離して）サンプルを取る（<span data-prog="none">0/3</span>）</button>
+<div id="calibState" class="small">較正は未完了です（全ゾーン 3/3 で完了）</div>
+
+<h2>ライブ検知</h2>
+<p><button id="liveStartBtn" class="primary" disabled>ライブ開始</button>
+<button id="verifyBtn" disabled>検証モード（12問×3秒）</button>
+<button id="liveStopBtn" disabled>ライブ停止</button></p>
+<div id="liveZone" style="font-size:64px;font-weight:bold;text-align:center;padding:10px 0;">−</div>
+<div id="liveStab" style="text-align:center;">安定度 −</div>
+<div id="liveDots" style="text-align:center;font-size:20px;letter-spacing:3px;min-height:28px;"></div>
+<div id="liveBars" style="max-width:420px;margin:8px auto;"></div>
+<div id="liveTarget" style="text-align:center;font-size:20px;font-weight:bold;"></div>
+<div id="liveInfo" class="small" style="text-align:center;">較正が完了するとライブを開始できます</div>
+<div id="liveResult" style="text-align:center;"></div>
+
+<div style="display:none">
+<h2>テスト（全30回）</h2>
+<p><button id="testStartBtn" class="primary" disabled>テスト開始</button></p>
+<div id="target">−</div>
+<div id="trialInfo" class="small">まだ開始していません</div>
+<div id="trialResult"></div>
+<p><button id="judgeBtn" class="primary" disabled>判定（手を置いたら押す）</button>
+<button id="nextBtn" disabled>次の問題へ</button></p>
+<div id="tapInfo" class="small"></div>
+<div id="finalResult"></div>
+</div>
+
+<p><button id="copyBtn" disabled>結果JSONをコピー</button></p>
+<pre id="jsonOut">{}</pre>
+<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、静止時の背景を差し引いた変化分プロファイル（58ビン）でゾーンを分類します。分類は差分方式です：較正・試行の両プロファイルから「手なし」重心を差し引いた差分プロファイル同士を、正規化しないユークリッド距離の最近傍で判定します。v5 のライブ検知では、100ms ごとのフレームを1枚ずつ分類し、直近9フレームの多数決を表示します（1回の平均プロファイルで判定していた従来方式との違いは、置きながら判定を見て調整できることと、多数決で瞬間的な外れを均すことです）。検証モードでは3秒間そのまま置き続け、その間のフレーム多数決を1問の答えとして採点します。音声入力が止まった場合は自動で取り直しを試みます。</p>
+
+<script>
+'use strict';
+/* ============================================================
+   Pure DSP (browser-independent, Node-testable)
+   ============================================================ */
+var SPEED_OF_SOUND_CM = 34300; // cm/s
+
+function makeChirpPair(fs, f0, f1, durSec) {
+  var n = Math.round(fs * durSec);
+  var I = new Float32Array(n), Q = new Float32Array(n);
+  var T = n / fs, i, t, phase;
+  for (i = 0; i < n; i++) {
+    t = i / fs;
+    phase = 2 * Math.PI * (f0 * t + (f1 - f0) * t * t / (2 * T));
+    I[i] = Math.sin(phase);
+    Q[i] = Math.cos(phase);
+  }
+  var fade = Math.max(1, Math.round(fs * 0.001));
+  for (i = 0; i < fade; i++) {
+    var w = 0.5 - 0.5 * Math.cos(Math.PI * i / fade);
+    I[i] *= w; Q[i] *= w; I[n - 1 - i] *= w; Q[n - 1 - i] *= w;
+  }
+  var e = 0; for (i = 0; i < n; i++) e += I[i] * I[i];
+  return { i: I, q: Q, energy: e };
+}
+
+/* Cross-correlate rx segment with chirp template (I/Q magnitude).
+   rx: array-like, segment starts at rxStart. Lags: lagStart + k*stride. */
+function correlateProfile(rx, rxStart, tplI, tplQ, lagStart, lagCount, stride) {
+  stride = stride || 1;
+  var n = tplI.length, out = new Float32Array(lagCount), l, i, e = 0;
+  for (i = 0; i < n; i++) e += tplI[i] * tplI[i];
+  var norm = 1 / (e || 1);
+  for (l = 0; l < lagCount; l++) {
+    var off = rxStart + lagStart + l * stride, si = 0, sq = 0;
+    for (i = 0; i < n; i++) {
+      var s = rx[off + i];
+      si += s * tplI[i]; sq += s * tplQ[i];
+    }
+    out[l] = Math.sqrt(si * si + sq * sq) * norm;
+  }
+  return out;
+}
+
+/* Find the direct-path peak lag over one TX period (coarse step 4 + refine). */
+function findAnchor(rx, rxStart, tplI, tplQ, periodSamples) {
+  var step = 4;
+  var coarseN = Math.floor(periodSamples / step);
+  var coarse = correlateProfile(rx, rxStart, tplI, tplQ, 0, coarseN, step);
+  var bi = 0, i;
+  for (i = 1; i < coarse.length; i++) if (coarse[i] > coarse[bi]) bi = i;
+  var c = bi * step;
+  var from = Math.max(0, c - step), to = Math.min(periodSamples - 1, c + step);
+  var fine = correlateProfile(rx, rxStart, tplI, tplQ, from, to - from + 1, 1);
+  var fi = 0;
+  for (i = 1; i < fine.length; i++) if (fine[i] > fine[fi]) fi = i;
+  return from + fi;
+}
+
+function profileDeltaAbs(cur, bg) {
+  var out = new Float32Array(cur.length);
+  for (var i = 0; i < cur.length; i++) out[i] = Math.abs(cur[i] - bg[i]);
+  return out;
+}
+function sumAbs(arr) { var s = 0; for (var i = 0; i < arr.length; i++) s += Math.abs(arr[i]); return s; }
+function argMax(arr) {
+  var bi = 0;
+  for (var i = 1; i < arr.length; i++) if (arr[i] > arr[bi]) bi = i;
+  return bi;
+}
+/* Downsample a profile to at most maxBins values by block-averaging.
+   Returns {values: Float32Array, step: source bins per output bin}. */
+function downsampleProfile(profile, maxBins) {
+  var len = profile.length;
+  if (len <= maxBins) {
+    var copy = new Float32Array(len);
+    for (var i = 0; i < len; i++) copy[i] = profile[i];
+    return { values: copy, step: 1 };
+  }
+  var step = Math.ceil(len / maxBins);
+  var n = Math.ceil(len / step);
+  var out = new Float32Array(n);
+  for (var k = 0; k < n; k++) {
+    var from = k * step, to = Math.min(len, from + step), s = 0;
+    for (var j = from; j < to; j++) s += profile[j];
+    out[k] = s / (to - from);
+  }
+  return { values: out, step: step };
+}
+
+/* RBJ biquad (kept for parity with the probe; not used by the classifier) */
+function Biquad(type, fs, f, Q) {
+  var w = 2 * Math.PI * f / fs, cw = Math.cos(w), sw = Math.sin(w), alpha = sw / (2 * Q);
+  var b0, b1, b2, a0, a1, a2;
+  if (type === 'lowpass') { b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = (1 - cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; }
+  else { b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; }
+  this.b0 = b0 / a0; this.b1 = b1 / a0; this.b2 = b2 / a0; this.a1 = a1 / a0; this.a2 = a2 / a0;
+  this.x1 = 0; this.x2 = 0; this.y1 = 0; this.y2 = 0;
+}
+Biquad.prototype.process = function (x) {
+  var y = this.b0 * x + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2;
+  this.x2 = this.x1; this.x1 = x; this.y2 = this.y1; this.y1 = y;
+  return y;
+};
+
+/* Vibration channel: high-pass magnitude of acceleration.
+   mode 'accel': use acceleration directly. mode 'gravity': subtract slow EMA baseline. */
+function VibProcessor(mode) {
+  this.mode = mode;
+  this.bx = 0; this.by = 0; this.bz = 0; this.init = false;
+  this.lastT = null; this.intervalSum = 0; this.intervalN = 0;
+  this.current = 0;
+}
+VibProcessor.prototype.process = function (x, y, z, tMs) {
+  if (this.lastT !== null) {
+    var d = tMs - this.lastT;
+    if (d > 0 && d < 1000) { this.intervalSum += d; this.intervalN++; }
+  }
+  this.lastT = tMs;
+  var mag;
+  if (this.mode === 'accel') {
+    mag = Math.sqrt(x * x + y * y + z * z);
+  } else {
+    if (!this.init) { this.bx = x; this.by = y; this.bz = z; this.init = true; }
+    var a = 0.03;
+    this.bx += (x - this.bx) * a; this.by += (y - this.by) * a; this.bz += (z - this.bz) * a;
+    var dx = x - this.bx, dy = y - this.by, dz = z - this.bz;
+    mag = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+  this.current = mag;
+  return mag;
+};
+VibProcessor.prototype.meanIntervalMs = function () {
+  return this.intervalN ? this.intervalSum / this.intervalN : null;
+};
+
+/* ============================================================
+   Zone classifier (pure, Node-testable)
+   Zones: 'left' | 'center' | 'right' | 'none'
+   v4.2 (current): DIFFERENCE-space classifier. Field run 2 showed
+   the raw profiles are dominated by a large reflection component
+   common to all zones, which buries the small hand signal. Both
+   calibration centroids and trial profiles are therefore reduced
+   by the 'none' centroid (clamped at 0) and compared in that
+   difference space. All four zones - including 'none', whose
+   difference centroid is ~the zero vector - are decided by the
+   same nearest-neighbour rule using the UNNORMALIZED Euclidean
+   distance: L2 normalization would divide by the near-zero norm
+   of the 'none' difference centroid and amplify pure noise into
+   a full-strength "shape", while the raw distance is numerically
+   stable and naturally places near-zero difference profiles
+   closest to the 'none' centroid. The v4.1 energy gate is gone.
+   The legacy v4.1 classifier below (classifyProfile +
+   computeNoneThreshold) is kept only so offline simulations can
+   compare old vs new on the same synthetic data; the page no
+   longer uses it.
+   ============================================================ */
+var ZONES = ['left', 'center', 'right', 'none'];
+var HAND_ZONES = ['left', 'center', 'right'];
+
+function meanVector(vectors) {
+  if (!vectors.length) return null;
+  var n = vectors[0].length, out = new Float32Array(n), i, j;
+  for (i = 0; i < vectors.length; i++)
+    for (j = 0; j < n; j++) out[j] += vectors[i][j];
+  for (j = 0; j < n; j++) out[j] /= vectors.length;
+  return out;
+}
+function vecSum(v) { var s = 0; for (var i = 0; i < v.length; i++) s += v[i]; return s; }
+function vecNorm(v) { var s = 0; for (var i = 0; i < v.length; i++) s += v[i] * v[i]; return Math.sqrt(s); }
+function cosineSim(a, b) {
+  var na = vecNorm(a), nb = vecNorm(b);
+  if (na === 0 || nb === 0) return 0;
+  var s = 0;
+  for (var i = 0; i < a.length; i++) s += a[i] * b[i];
+  return s / (na * nb);
+}
+/* Euclidean distance between L2-normalized a and b (0..2). */
+function normEuclidDist(a, b) {
+  var na = vecNorm(a), nb = vecNorm(b);
+  if (na === 0 || nb === 0) return 2;
+  var s = 0;
+  for (var i = 0; i < a.length; i++) {
+    var d = a[i] / na - b[i] / nb;
+    s += d * d;
+  }
+  return Math.sqrt(s);
+}
+/* 'none' gate: 1.5x the largest calibration 'none' sample energy. */
+function computeNoneThreshold(noneSampleEnergies) {
+  if (!noneSampleEnergies.length) return 0;
+  var m = 0;
+  for (var i = 0; i < noneSampleEnergies.length; i++)
+    if (noneSampleEnergies[i] > m) m = noneSampleEnergies[i];
+  return m * 1.5;
+}
+function classifyProfile(profile, centroids, noneThreshold) {
+  var energy = vecSum(profile);
+  var sims = {}, dists = {}, z;
+  for (var i = 0; i < ZONES.length; i++) {
+    z = ZONES[i];
+    sims[z] = centroids[z] ? cosineSim(profile, centroids[z]) : 0;
+  }
+  if (energy <= noneThreshold) {
+    return { predicted: 'none', by: 'energy-gate', energy: energy, similarities: sims, distances: dists };
+  }
+  var best = null, bestD = Infinity;
+  for (var j = 0; j < HAND_ZONES.length; j++) {
+    z = HAND_ZONES[j];
+    if (!centroids[z]) continue;
+    var d = normEuclidDist(profile, centroids[z]);
+    dists[z] = d;
+    if (d < bestD) { bestD = d; best = z; }
+  }
+  return { predicted: best, by: 'norm-euclid', energy: energy, similarities: sims, distances: dists };
+}
+/* Difference profile: profile minus a baseline profile (normally the
+   'none' centroid), clamped at 0. Removes the reflection component
+   common to every zone so the hand-specific part stands out. */
+function subtractBaseline(profile, baseline) {
+  var out = new Float32Array(profile.length);
+  for (var i = 0; i < profile.length; i++) {
+    var d = profile[i] - (baseline ? baseline[i] : 0);
+    out[i] = d > 0 ? d : 0;
+  }
+  return out;
+}
+/* Difference-space centroids for all zones: each zone centroid minus
+   the 'none' centroid, clamped at 0. The 'none' entry is ~zero. */
+function buildDiffCentroids(centroids) {
+  if (!centroids || !centroids.none) return null;
+  var out = {}, i;
+  for (i = 0; i < ZONES.length; i++)
+    out[ZONES[i]] = subtractBaseline(centroids[ZONES[i]], centroids.none);
+  return out;
+}
+/* Plain (unnormalized) Euclidean distance. */
+function euclidDist(a, b) {
+  var s = 0;
+  for (var i = 0; i < a.length; i++) {
+    var d = a[i] - b[i];
+    s += d * d;
+  }
+  return Math.sqrt(s);
+}
+/* v4.2 classifier: nearest difference centroid by raw Euclidean
+   distance over ALL zones (no energy gate, no normalization).
+   Returns the raw profile sum as 'energy' (same meaning as v4.1)
+   plus 'diffEnergy', the sum of the difference profile. */
+function classifyDiffProfile(profile, centroids, diffCentroids) {
+  var diff = subtractBaseline(profile, centroids ? centroids.none : null);
+  var sims = {}, dists = {}, best = null, bestD = Infinity, z, i;
+  for (i = 0; i < ZONES.length; i++) {
+    z = ZONES[i];
+    if (!diffCentroids || !diffCentroids[z]) continue;
+    var d = euclidDist(diff, diffCentroids[z]);
+    dists[z] = d;
+    sims[z] = cosineSim(diff, diffCentroids[z]);
+    if (d < bestD) { bestD = d; best = z; }
+  }
+  return {
+    predicted: best, by: 'diff-euclid',
+    energy: vecSum(profile), diffEnergy: vecSum(diff),
+    similarities: sims, distances: dists
+  };
+}
+/* Median of a numeric array (0 for empty). Used for the tap baseline so a
+   single outlier sample (e.g. a hand-placement bump) cannot poison it. */
+function medianOf(values) {
+  if (!values.length) return 0;
+  var s = values.slice().sort(function (a, b) { return a - b; });
+  var mid = s.length >> 1;
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+/* Tap detection on the vibration channel: the tap window's vibMax must
+   clearly exceed the no-hand baseline. The baseline is the MEDIAN vibMax
+   of the 'none' calibration samples: during hand-zone calibration the
+   hand is repeatedly placed and lifted, and those placement bumps used to
+   inflate the old all-zones maximum baseline (0.3753) beyond any real tap. */
+function tapDetected(vibMax, vibBaseline) {
+  return vibMax > vibBaseline * 2.0 && vibMax > vibBaseline + 0.10;
+}
+/* Frame gate (pure, Node-testable): decides whether a period-aligned
+   segment start (absolute sample position) is a NEW frame. Polling the
+   ring buffer faster than the chirp period returns the same segment
+   repeatedly; a stalled audio input returns it forever. Only new frames
+   get a sequence number and may enter a capture, so a frozen input can
+   no longer silently fill captures with copies of one frame. */
+function FrameGate() {
+  this.lastStartAbs = null;
+  this.seq = 0;
+}
+FrameGate.prototype.offer = function (startAbs) {
+  if (this.lastStartAbs !== null && startAbs === this.lastStartAbs) return 0;
+  this.lastStartAbs = startAbs;
+  this.seq++;
+  return this.seq;
+};
+/* Capture accumulator (pure, Node-testable): sums per-frame delta
+   profiles and remembers the frame sequence range it consumed, so every
+   recorded sample/trial can prove which frames it was built from. */
+function CaptureAccumulator(binCount) {
+  this.binCount = binCount;
+  this.sum = new Float32Array(binCount);
+  this.n = 0;
+  this.frameStart = null;
+  this.frameEnd = null;
+}
+CaptureAccumulator.prototype.addFrame = function (seq, delta) {
+  for (var i = 0; i < this.binCount; i++) this.sum[i] += delta[i];
+  if (this.frameStart === null) this.frameStart = seq;
+  this.frameEnd = seq;
+  this.n++;
+};
+CaptureAccumulator.prototype.meanProfile = function () {
+  if (!this.n) return null;
+  var out = new Float32Array(this.binCount);
+  for (var i = 0; i < this.binCount; i++) out[i] = this.sum[i] / this.n;
+  return out;
+};
+/* Exact element-wise equality (works on Arrays and Float32Arrays).
+   Two genuine captures never produce a bit-identical 58-bin profile;
+   if they do, the input was frozen. */
+function profilesIdentical(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+function buildConfusionMatrix(trials) {
+  var m = {}, i, j;
+  for (i = 0; i < ZONES.length; i++) {
+    m[ZONES[i]] = {};
+    for (j = 0; j < ZONES.length; j++) m[ZONES[i]][ZONES[j]] = 0;
+  }
+  for (i = 0; i < trials.length; i++) {
+    if (trials[i].failed) continue; // measurement failures are excluded
+    if (m[trials[i].target] && typeof m[trials[i].target][trials[i].predicted] === 'number')
+      m[trials[i].target][trials[i].predicted]++;
+  }
+  return m;
+}
+/* Balanced trial sequence: counts per zone, Fisher-Yates shuffled.
+   rand: function returning [0,1). */
+function makeTrialSequence(counts, rand) {
+  var seq = [], z, k;
+  for (var i = 0; i < ZONES.length; i++) {
+    z = ZONES[i];
+    for (k = 0; k < (counts[z] || 0); k++) seq.push(z);
+  }
+  for (var j = seq.length - 1; j > 0; j--) {
+    var r = Math.floor(rand() * (j + 1));
+    var tmp = seq[j]; seq[j] = seq[r]; seq[r] = tmp;
+  }
+  return seq;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    SPEED_OF_SOUND_CM: SPEED_OF_SOUND_CM,
+    makeChirpPair: makeChirpPair,
+    correlateProfile: correlateProfile,
+    findAnchor: findAnchor,
+    profileDeltaAbs: profileDeltaAbs,
+    sumAbs: sumAbs,
+    argMax: argMax,
+    downsampleProfile: downsampleProfile,
+    Biquad: Biquad,
+    VibProcessor: VibProcessor,
+    ZONES: ZONES,
+    HAND_ZONES: HAND_ZONES,
+    meanVector: meanVector,
+    vecSum: vecSum,
+    vecNorm: vecNorm,
+    cosineSim: cosineSim,
+    normEuclidDist: normEuclidDist,
+    computeNoneThreshold: computeNoneThreshold,
+    classifyProfile: classifyProfile,
+    subtractBaseline: subtractBaseline,
+    buildDiffCentroids: buildDiffCentroids,
+    euclidDist: euclidDist,
+    classifyDiffProfile: classifyDiffProfile,
+    medianOf: medianOf,
+    tapDetected: tapDetected,
+    FrameGate: FrameGate,
+    CaptureAccumulator: CaptureAccumulator,
+    profilesIdentical: profilesIdentical,
+    buildConfusionMatrix: buildConfusionMatrix,
+    makeTrialSequence: makeTrialSequence
+  };
+}
+
+/* ============================================================
+   Browser wiring (iOS Safari)
+   ============================================================ */
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var startBtn = $('startBtn'), bgBtn = $('bgBtn'), copyBtn = $('copyBtn'), statusEl = $('status');
+  var liveStartBtn = $('liveStartBtn'), verifyBtn = $('verifyBtn'), liveStopBtn = $('liveStopBtn');
+  var judgeBtn = $('judgeBtn'), nextBtn = $('nextBtn'), testStartBtn = $('testStartBtn');
+
+  var CHIRP_MS = 50, PERIOD_MS = 100, TX_GAIN = 0.9;
+  var MIN_BIN = 10, PROFILE_BINS = 290; // ~3.6cm .. ~107cm at 48kHz
+  var DS_MAXBINS = 60; // downsampled to 58 bins, same as probe v3
+  var CALIB_PER_ZONE = 3, CALIB_MS = 2000;
+  var LIVE_WIN = 9; // frames in the rolling majority window (~0.9s)
+  var VERIFY_COUNTS = { left: 3, center: 3, right: 3, none: 3 };
+  var VERIFY_MS = 3000, VERIFY_TOTAL = 12;
+  var JUDGE_MS = 2000, TAP_MS = 3000, TAP_CHECKS = 5;
+  var MIN_FRAME_FRACTION = 0.25; // a capture with fewer new frames than this is a measurement failure
+  var TOTAL_TRIALS = 30;
+  var TRIAL_COUNTS = { left: 8, center: 8, right: 7, none: 7 };
+  var ZONE_LABELS = { left: '左', center: '中央', right: '右', none: '手なし' };
+
+  var S = {
+    running: false, fs: 48000,
+    f0: 18000, f1: 22000,
+    chirp: null, chirpN: 0, periodN: 0, segLen: 0,
+    ctx: null, micStream: null, micSource: null, procNode: null, trackSettings: null, requestedConstraints: null,
+    ring: null, ringLen: 0, writeAbs: 0,
+    anchor: null, lastAnchorCheck: 0,
+    bg: null, noiseFloor: null,
+    state: 'idle', // settle -> bg -> noise -> ready
+    stateT0: 0, bgSum: null, bgN: 0,
+    noiseVals: [],
+    vib: null, vibMode: null, motionPermission: 'unknown', motionAvailable: false,
+    curEnergy: 0, curDelta: null,
+    micMaxAbs: 0, micClipN: 0, micN: 0,
+    gate: null, // FrameGate: only NEW segments become numbered frames
+    watchWriteAbs: 0, watchLastProgress: 0, stalled: false, stallCount: 0,
+    recovering: false, recoveryCount: 0, lastRecoveryAt: 0,
+    capture: null, // {kind:'calib'|'judge'|'tap', zone, endsAt, acc:CaptureAccumulator, vibSumSq, vibMax, vibN}
+    calib: null, // {zone: {samples: [{profile, energy, vibMax, vibRms}]}}
+    centroids: null, diffCentroids: null, tapBaseline: 0,
+    profileMeta: null, // {binCount, startCm, stepCm}
+    test: null, // {sequence, idx, trials: [], tapChecksDone}
+    tapChecks: [],
+    live: null, // {on, hist: [], lastDist, verify: null|{sequence, idx, endsAt, preds: []}, results: []}
+    startedAt: null
+  };
+
+  function setStatus(s) { statusEl.textContent = s; }
+  function binCm() { return SPEED_OF_SOUND_CM / (2 * S.fs); }
+  function samplesForCm(cm) { return cm * 2 * S.fs / SPEED_OF_SOUND_CM; }
+  function round5(x) { return Math.round(x * 100000) / 100000; }
+  function round4(x) { return Math.round(x * 10000) / 10000; }
+
+  function resetCalib() {
+    S.calib = { left: { samples: [] }, center: { samples: [] }, right: { samples: [] }, none: { samples: [] } };
+    S.centroids = null; S.diffCentroids = null; S.tapBaseline = 0;
+    S.test = null; S.tapChecks = [];
+    if (S.live) { S.live.on = false; S.live.hist = []; S.live.verify = null; S.live.results = []; }
+    liveStartBtn.disabled = true; verifyBtn.disabled = true; liveStopBtn.disabled = true;
+  }
+  resetCalib();
+
+  /* ---------- audio ---------- */
+  function startTx() {
+    var periodBuf = S.ctx.createBuffer(1, S.periodN, S.fs);
+    var d = periodBuf.getChannelData(0);
+    for (var i = 0; i < S.chirpN; i++) d[i] = S.chirp.i[i];
+    var src = S.ctx.createBufferSource();
+    src.buffer = periodBuf; src.loop = true;
+    var g = S.ctx.createGain(); g.gain.value = TX_GAIN;
+    src.connect(g); g.connect(S.ctx.destination);
+    src.start();
+  }
+
+  function onAudioProcess(e) {
+    var input = e.inputBuffer.getChannelData(0);
+    var ring = S.ring, rl = S.ringLen;
+    for (var i = 0; i < input.length; i++) {
+      var v = input[i], a = v < 0 ? -v : v;
+      if (a > S.micMaxAbs) S.micMaxAbs = a;
+      if (a >= 0.999) S.micClipN++;
+      S.micN++;
+      ring[S.writeAbs % rl] = v;
+      S.writeAbs++;
+    }
+  }
+
+  function copySegment(segStartAbs) {
+    var seg = new Float32Array(S.segLen);
+    var ring = S.ring, rl = S.ringLen;
+    for (var i = 0; i < S.segLen; i++) seg[i] = ring[(segStartAbs + i) % rl];
+    return seg;
+  }
+
+  function latestSegmentInfo() {
+    if (S.writeAbs < S.segLen) return null;
+    var k = Math.floor((S.writeAbs - S.segLen) / S.periodN);
+    var startAbs = k * S.periodN;
+    return { seg: copySegment(startAbs), startAbs: startAbs };
+  }
+
+  function resumeAudioIfNeeded() {
+    try { if (S.ctx && S.ctx.state !== 'running') S.ctx.resume(); } catch (e) {}
+  }
+
+  /* Re-acquire the microphone stream and reconnect it to the existing
+     ScriptProcessor chain (ring buffer, frame gate and write position
+     all carry on, so captures simply miss the stalled interval and
+     are later judged by their frame count). The direct-path anchor
+     is reset because a fresh stream may have a different latency. */
+  function attemptStreamRecovery() {
+    if (S.recovering || !S.ctx || !navigator.mediaDevices) return;
+    S.recovering = true;
+    S.recoveryCount++;
+    S.lastRecoveryAt = performance.now();
+    resumeAudioIfNeeded();
+    navigator.mediaDevices.getUserMedia({ audio: S.requestedConstraints, video: false })
+      .then(function (stream) {
+        if (S.micStream) {
+          try {
+            var old = S.micStream.getTracks();
+            for (var i = 0; i < old.length; i++) old[i].stop();
+          } catch (e) {}
+        }
+        S.micStream = stream;
+        var track = stream.getAudioTracks()[0];
+        if (track && track.getSettings) S.trackSettings = track.getSettings();
+        var src = S.ctx.createMediaStreamSource(stream);
+        if (S.micSource) { try { S.micSource.disconnect(); } catch (e) {} }
+        S.micSource = src;
+        src.connect(S.procNode);
+        S.anchor = null;
+        S.recovering = false;
+      }).catch(function () { S.recovering = false; });
+  }
+
+  function processTick() {
+    if (!S.running) return;
+    var now = performance.now();
+
+    /* Stall watchdog: if the mic write position stops advancing, the
+       audio input has stalled (on iOS the audio session can be
+       reconfigured under the page - in v4/v4.1 speechSynthesis did
+       this on every prompt and silently froze captures). Warn on
+       screen and auto-recover: resume the context AND re-acquire
+       the microphone stream. Speech output is removed in v4.2, but
+       the watchdog stays as a safety net for any other stall. */
+    if (S.writeAbs !== S.watchWriteAbs) {
+      S.watchWriteAbs = S.writeAbs;
+      S.watchLastProgress = now;
+      if (S.stalled) { S.stalled = false; $('audioWarn').textContent = ''; }
+    } else if (now - S.watchLastProgress > 1500) {
+      if (!S.stalled) { S.stalled = true; S.stallCount++; }
+      if (!S.recovering && now - S.lastRecoveryAt > 3000) attemptStreamRecovery();
+      $('audioWarn').textContent = '警告：音声入力が止まったため自動復帰を試みています…（復帰しない場合、その試行は測定失敗として記録されます）';
+    }
+
+    var info = latestSegmentInfo();
+    if (info) {
+      var seq = S.gate.offer(info.startAbs);
+      if (seq > 0) processFrame(info.seg, seq, now);
+    }
+
+    if (S.capture) {
+      var cap = S.capture;
+      var remain = Math.max(0, cap.endsAt - now);
+      if (cap.kind === 'calib')
+        setStatus('較正「' + ZONE_LABELS[cap.zone] + '」サンプリング中… 残り ' + (remain / 1000).toFixed(1) + '秒（手を置いたまま静止）');
+      else if (cap.kind === 'judge')
+        setStatus('判定用に計測中… 残り ' + (remain / 1000).toFixed(1) + '秒（手を置いたまま静止）');
+      else if (cap.kind === 'tap')
+        setStatus('タップ計測中… 残り ' + (remain / 1000).toFixed(1) + '秒（この間に机を1回タップ）');
+      if (remain <= 0) finishCapture();
+    }
+
+    if (S.live && S.live.verify && now >= S.live.verify.endsAt) finishVerifyWindow();
+  }
+
+  /* One NEW frame (a segment never processed before). Captures only ever
+     accumulate frames handed out by the gate, each exactly once. */
+  function processFrame(seg, seq, now) {
+    if (S.anchor === null) {
+      S.anchor = findAnchor(seg, 0, S.chirp.i, S.chirp.q, S.periodN);
+      S.lastAnchorCheck = now;
+    } else if (now - S.lastAnchorCheck > 3000) {
+      // track slow drift of the direct-path peak in a small window
+      var from = Math.max(0, S.anchor - 30);
+      var win = correlateProfile(seg, 0, S.chirp.i, S.chirp.q, from, 61, 1);
+      var bi = 0; for (var i = 1; i < win.length; i++) if (win[i] > win[bi]) bi = i;
+      if (Math.abs(from + bi - S.anchor) >= 2) S.anchor = from + bi;
+      S.lastAnchorCheck = now;
+    }
+
+    var prof = correlateProfile(seg, 0, S.chirp.i, S.chirp.q, S.anchor + MIN_BIN, PROFILE_BINS, 1);
+
+    if (S.state === 'bg') {
+      if (!S.bgSum) { S.bgSum = new Float32Array(PROFILE_BINS); S.bgN = 0; }
+      for (var j = 0; j < PROFILE_BINS; j++) S.bgSum[j] += prof[j];
+      S.bgN++;
+      setStatus('背景取得中… そのまま手を離してください (' + S.bgN + '/12)');
+      if (S.bgN >= 12) {
+        S.bg = new Float32Array(PROFILE_BINS);
+        for (var k = 0; k < PROFILE_BINS; k++) S.bg[k] = S.bgSum[k] / S.bgN;
+        S.bgSum = null; S.noiseVals = [];
+        S.state = 'noise'; S.stateT0 = now;
+        setStatus('ノイズフロア計測中… そのまま手を離してください');
+      }
+      return;
+    }
+    if (!S.bg) return;
+
+    var delta = profileDeltaAbs(prof, S.bg);
+    var energy = sumAbs(delta);
+    S.curDelta = delta; S.curEnergy = energy;
+
+    if (S.state === 'noise') {
+      S.noiseVals.push(energy);
+      if (now - S.stateT0 >= 1000) {
+        var s = 0; for (var m = 0; m < S.noiseVals.length; m++) s += S.noiseVals[m];
+        S.noiseFloor = S.noiseVals.length ? s / S.noiseVals.length : 0;
+        S.state = 'ready';
+        setStatus('準備完了。較正ボタンで各ゾーンのサンプルを取ってください');
+        enableCalibButtons(true);
+        copyBtn.disabled = false;
+        updateJson();
+      }
+      return;
+    }
+
+    if (S.capture) S.capture.acc.addFrame(seq, delta);
+    else if (S.state === 'ready') liveFrame(delta);
+  }
+
+  /* ---------- captures ---------- */
+  function startCapture(kind, zone, durMs) {
+    resumeAudioIfNeeded();
+    S.capture = {
+      kind: kind, zone: zone, endsAt: performance.now() + durMs,
+      acc: new CaptureAccumulator(PROFILE_BINS),
+      vibSumSq: 0, vibMax: 0, vibN: 0
+    };
+    enableCalibButtons(false);
+    judgeBtn.disabled = true; nextBtn.disabled = true; testStartBtn.disabled = true;
+  }
+  function captureMeanProfile58(cap) {
+    var mean = cap.acc.meanProfile();
+    if (!mean) return null;
+    var ds = downsampleProfile(mean, DS_MAXBINS);
+    if (!S.profileMeta) {
+      var bc = binCm();
+      S.profileMeta = {
+        binCount: ds.values.length,
+        startCm: Math.round(MIN_BIN * bc * 10) / 10,
+        stepCm: Math.round(ds.step * bc * 100) / 100
+      };
+    }
+    return ds.values;
+  }
+  function finishCapture() {
+    var cap = S.capture; if (!cap) return;
+    S.capture = null;
+    if (cap.kind === 'calib') {
+      var prof = captureMeanProfile58(cap);
+      if (prof) {
+        S.calib[cap.zone].samples.push({
+          profile: prof,
+          energy: vecSum(prof),
+          vibMax: cap.vibMax,
+          vibRms: cap.vibN ? Math.sqrt(cap.vibSumSq / cap.vibN) : 0,
+          frameStart: cap.acc.frameStart,
+          frameEnd: cap.acc.frameEnd,
+          frameCount: cap.acc.n
+        });
+      }
+      refreshCalibUI();
+      updateJson();
+      if (calibComplete()) {
+        setStatus('較正が完了しました。「ライブ開始」を押してください');
+        testStartBtn.disabled = false;
+      } else {
+        setStatus('較正「' + ZONE_LABELS[cap.zone] + '」サンプル ' + S.calib[cap.zone].samples.length + '/' + CALIB_PER_ZONE + ' を記録しました');
+      }
+      enableCalibButtons(true);
+    } else if (cap.kind === 'judge') {
+      finishJudge(cap);
+    } else if (cap.kind === 'tap') {
+      finishTapCheck(cap);
+    }
+  }
+
+  /* ---------- calibration ---------- */
+  function calibComplete() {
+    for (var i = 0; i < ZONES.length; i++)
+      if (S.calib[ZONES[i]].samples.length < CALIB_PER_ZONE) return false;
+    return true;
+  }
+  function finalizeCalibration() {
+    S.centroids = {};
+    for (var i = 0; i < ZONES.length; i++) {
+      var z = ZONES[i];
+      var profs = [];
+      for (var j = 0; j < S.calib[z].samples.length; j++) profs.push(S.calib[z].samples[j].profile);
+      S.centroids[z] = meanVector(profs);
+    }
+    /* v4.2: difference-space centroids (each zone centroid minus the
+       'none' centroid, clamped at 0) for the diff classifier. The
+       v4.1 energy gate (noneThreshold) is no longer computed. */
+    S.diffCentroids = buildDiffCentroids(S.centroids);
+    /* Tap baseline: median vibMax of the 'none' samples only. Hand-zone
+       samples contain hand placement/lift bumps (one reached 0.3753 in
+       the first field run) that made the old all-zones maximum baseline
+       unreachable for a real desk tap. */
+    var noneVib = [];
+    for (var vi = 0; vi < S.calib.none.samples.length; vi++) noneVib.push(S.calib.none.samples[vi].vibMax);
+    S.tapBaseline = medianOf(noneVib);
+  }
+  function refreshCalibUI() {
+    var done = true;
+    for (var i = 0; i < ZONES.length; i++) {
+      var z = ZONES[i], n = S.calib[z].samples.length;
+      var span = document.querySelector('span[data-prog="' + z + '"]');
+      if (span) span.textContent = n + '/' + CALIB_PER_ZONE;
+      var btn = document.querySelector('button.calib[data-zone="' + z + '"]');
+      if (btn) btn.classList.toggle('done', n >= CALIB_PER_ZONE);
+      if (n < CALIB_PER_ZONE) done = false;
+    }
+    $('calibState').textContent = done ?
+      '較正完了（差分重心を計算済み）。ライブを開始できます' :
+      '較正は未完了です（全ゾーン ' + CALIB_PER_ZONE + '/' + CALIB_PER_ZONE + ' で完了）';
+    liveStartBtn.disabled = !done;
+    if (done) finalizeCalibration();
+  }
+  function enableCalibButtons(on) {
+    var btns = document.querySelectorAll('button.calib');
+    for (var i = 0; i < btns.length; i++) btns[i].disabled = !on || !!S.capture || S.state !== 'ready';
+  }
+
+  /* ---------- live detection (v5) ----------
+     Every new frame's delta profile is classified on its own and the
+     display shows the majority vote of the last LIVE_WIN frames.
+     Unlike the batch test (one 2s mean profile per judgement), the
+     user watches the judgement while placing the hand and can adjust
+     the placement until it holds steady. Verify mode scores 3s
+     windows by the same majority rule, giving an accuracy number
+     comparable to the batch runs. */
+  function majorityOf(arr) {
+    if (!arr.length) return null;
+    var counts = {}, best = null, bestN = 0, i, z;
+    for (i = 0; i < arr.length; i++) { z = arr[i]; counts[z] = (counts[z] || 0) + 1; }
+    for (z in counts) if (counts[z] > bestN) { bestN = counts[z]; best = z; }
+    return { zone: best, share: bestN / arr.length, counts: counts };
+  }
+  function liveFrame(delta) {
+    var L = S.live;
+    if (!L || !L.on || !S.diffCentroids || !S.centroids) return;
+    var ds = downsampleProfile(delta, DS_MAXBINS);
+    var res = classifyDiffProfile(ds.values, S.centroids, S.diffCentroids);
+    if (!res || !res.predicted) return;
+    L.hist.push(res.predicted);
+    if (L.hist.length > LIVE_WIN) L.hist.shift();
+    L.lastDist = res.distances;
+    if (L.verify && L.verify.collecting) L.verify.preds.push(res.predicted);
+    updateLiveDisplay();
+  }
+  var ZONE_COLORS = { left: '#38bdf8', center: '#4ade80', right: '#fbbf24', none: '#9ca3af' };
+  function updateLiveDisplay() {
+    var L = S.live; if (!L) return;
+    var m = majorityOf(L.hist);
+    var zoneEl = $('liveZone');
+    if (!m || L.hist.length < 3) {
+      zoneEl.textContent = '−';
+      $('liveStab').textContent = '安定度 −';
+    } else {
+      zoneEl.textContent = ZONE_LABELS[m.zone];
+      zoneEl.style.color = ZONE_COLORS[m.zone] || '';
+      $('liveStab').textContent = '安定度 ' + Math.round(m.share * 100) + '%（直近' + L.hist.length + 'フレームの多数決）';
+    }
+    var dots = '';
+    for (var i = 0; i < L.hist.length; i++)
+      dots += '<span style="color:' + (ZONE_COLORS[L.hist[i]] || '#ccc') + '">●</span>';
+    $('liveDots').innerHTML = dots;
+    if (L.lastDist) {
+      var maxD = 0, z;
+      for (z in L.lastDist) if (L.lastDist[z] > maxD) maxD = L.lastDist[z];
+      var html = '';
+      var order = ['left', 'center', 'right', 'none'];
+      for (var j = 0; j < order.length; j++) {
+        z = order[j];
+        if (L.lastDist[z] === undefined) continue;
+        var close = maxD > 0 ? Math.max(0, 1 - L.lastDist[z] / (maxD * 1.05)) : 0;
+        html += '<div style="display:flex;align-items:center;gap:6px;margin:2px 0;">' +
+          '<span style="width:3em;">' + ZONE_LABELS[z] + '</span>' +
+          '<span style="flex:1;background:#e5e7eb;height:10px;border-radius:5px;">' +
+          '<span style="display:block;height:10px;border-radius:5px;background:' + ZONE_COLORS[z] + ';width:' + Math.round(close * 100) + '%"></span></span>' +
+          '<span style="width:4.5em;text-align:right;">' + L.lastDist[z].toFixed(4) + '</span></div>';
+      }
+      $('liveBars').innerHTML = html;
+    }
+    if (L.verify && L.verify.collecting) {
+      var remain = Math.max(0, L.verify.endsAt - performance.now());
+      $('liveInfo').textContent = '検証 ' + (L.verify.idx + 1) + ' / ' + VERIFY_TOTAL +
+        '「' + ZONE_LABELS[L.verify.sequence[L.verify.idx]] + '」に置いたまま… 残り ' + (remain / 1000).toFixed(1) + '秒';
+    }
+  }
+  function startLive() {
+    if (!calibComplete()) return;
+    finalizeCalibration();
+    S.live = { on: true, hist: [], lastDist: null, verify: null, results: [] };
+    liveStartBtn.disabled = true; liveStopBtn.disabled = false; verifyBtn.disabled = false;
+    $('liveResult').textContent = '';
+    $('liveInfo').textContent = 'ライブ検知中。手を置くと判定が表示されます';
+    setStatus('ライブ検知中');
+    updateJson();
+  }
+  function stopLive() {
+    if (!S.live) return;
+    S.live.on = false; S.live.verify = null;
+    liveStartBtn.disabled = !calibComplete(); liveStopBtn.disabled = true; verifyBtn.disabled = true;
+    $('liveTarget').textContent = '';
+    $('liveInfo').textContent = 'ライブを停止しました';
+    setStatus('ライブ停止');
+  }
+  function startVerify() {
+    if (!S.live || !S.live.on) return;
+    S.live.results = [];
+    S.live.verify = {
+      sequence: makeTrialSequence(VERIFY_COUNTS, Math.random),
+      idx: 0, endsAt: 0, preds: [], collecting: false
+    };
+    verifyBtn.disabled = true;
+    $('liveResult').textContent = '';
+    showVerifyWindow();
+    updateJson();
+  }
+  function showVerifyWindow() {
+    var V = S.live.verify; if (!V) return;
+    var target = V.sequence[V.idx];
+    V.preds = [];
+    V.collecting = true;
+    V.endsAt = performance.now() + VERIFY_MS;
+    $('liveTarget').textContent = '検証 ' + (V.idx + 1) + ' / ' + VERIFY_TOTAL + '：' +
+      (target === 'none' ? '手を離してください' : '「' + ZONE_LABELS[target] + '」に手を置いてください');
+  }
+  function finishVerifyWindow() {
+    var L = S.live, V = L.verify; if (!V) return;
+    V.collecting = false;
+    var target = V.sequence[V.idx];
+    var m = majorityOf(V.preds);
+    var failed = !m || V.preds.length < 10;
+    var rec = {
+      n: V.idx + 1, target: target,
+      predicted: failed ? null : m.zone,
+      correct: !failed && m.zone === target,
+      failed: failed,
+      frameCount: V.preds.length,
+      counts: m ? m.counts : {},
+      majorityShare: m ? Math.round(m.share * 1000) / 1000 : null
+    };
+    L.results.push(rec);
+    V.idx++;
+    if (V.idx < V.sequence.length) {
+      showVerifyWindow();
+    } else {
+      L.verify = null;
+      verifyBtn.disabled = false;
+      var ok = 0, valid = 0, i;
+      for (i = 0; i < L.results.length; i++) if (!L.results[i].failed) { valid++; if (L.results[i].correct) ok++; }
+      $('liveTarget').textContent = '';
+      $('liveResult').innerHTML = '<b>検証結果：' + ok + ' / ' + valid + ' 正解' +
+        (valid ? '（正答率 ' + Math.round(1000 * ok / valid) / 10 + '%）' : '') + '</b>' +
+        (L.results.length - valid ? '（測定失敗 ' + (L.results.length - valid) + ' 件）' : '');
+      $('liveInfo').textContent = '検証が終わりました。結果JSONをコピーして貼ってください';
+      setStatus('検証完了：' + ok + '/' + valid);
+    }
+    updateJson();
+  }
+  liveStartBtn.addEventListener('click', startLive);
+  liveStopBtn.addEventListener('click', stopLive);
+  verifyBtn.addEventListener('click', startVerify);
+
+  /* ---------- test ---------- */
+  /* v4.2: speechSynthesis output is REMOVED entirely. On iOS, speaking
+     a prompt reconfigures the audio session and stops the WebAudio /
+     getUserMedia input; in the v4.1 field run 19 of 20 trials got no
+     data at all for exactly this reason. Prompts are display-only. */
+  function startTest() {
+    if (!calibComplete()) return;
+    finalizeCalibration();
+    S.test = {
+      sequence: makeTrialSequence(TRIAL_COUNTS, Math.random),
+      idx: 0, trials: [], tapChecksDone: 0
+    };
+    S.tapChecks = [];
+    testStartBtn.disabled = true;
+    enableCalibButtons(false);
+    $('finalResult').innerHTML = '';
+    showTrial();
+    updateJson();
+  }
+  function showTrial() {
+    var t = S.test;
+    var target = t.sequence[t.idx];
+    $('target').textContent = ZONE_LABELS[target];
+    $('trialInfo').textContent = '問題 ' + (t.idx + 1) + ' / ' + TOTAL_TRIALS +
+      '（これまで ' + countCorrect() + ' 正解）　' +
+      (target === 'none' ? '手をスマホから離してください' : '「' + ZONE_LABELS[target] + '」の位置に手を置いてください');
+    $('trialResult').textContent = '';
+    $('trialResult').className = '';
+    $('tapInfo').textContent = '';
+    judgeBtn.disabled = false;
+    nextBtn.disabled = true;
+    setStatus('テスト中：問題 ' + (t.idx + 1) + ' / ' + TOTAL_TRIALS);
+  }
+  function countCorrect() {
+    if (!S.test) return 0;
+    var n = 0;
+    for (var i = 0; i < S.test.trials.length; i++) if (S.test.trials[i].correct) n++;
+    return n;
+  }
+  function validTrialCount() {
+    if (!S.test) return 0;
+    var n = 0;
+    for (var i = 0; i < S.test.trials.length; i++) if (!S.test.trials[i].failed) n++;
+    return n;
+  }
+  function failedTrialCount() {
+    if (!S.test) return 0;
+    return S.test.trials.length - validTrialCount();
+  }
+  /* Minimum new frames for a capture to count as a measurement. */
+  function minUsableFrames(durMs) {
+    return Math.max(2, Math.round(durMs / PERIOD_MS * MIN_FRAME_FRACTION));
+  }
+  function finishJudge(cap) {
+    var t = S.test; if (!t) return;
+    var prof = captureMeanProfile58(cap);
+    var target = t.sequence[t.idx];
+    /* A capture that collected (almost) no new frames - e.g. the mic
+       input stalled and auto-recovery did not revive it in time - is
+       a MEASUREMENT FAILURE, not a 'none' prediction: it is excluded
+       from the confusion matrix and the accuracy, and counted
+       separately in the result JSON. No judgement is made on no data. */
+    var failed = !prof || cap.acc.n < minUsableFrames(JUDGE_MS);
+    var res = failed ? null : classifyDiffProfile(prof, S.centroids, S.diffCentroids);
+    var profArr = null;
+    if (prof) {
+      profArr = [];
+      for (var pi = 0; pi < prof.length; pi++) profArr.push(round5(prof[pi]));
+    }
+    /* Self-diagnosis: a genuine capture never reproduces the previous
+       trial's 58-bin profile bit-for-bit. If it does, the audio input
+       was frozen (v4 failure mode) and this result must not be trusted. */
+    var prev = t.trials.length ? t.trials[t.trials.length - 1] : null;
+    var frozenSuspect = !!(profArr && prev && prev.profile && profilesIdentical(profArr, prev.profile));
+    var trial = {
+      n: t.idx + 1,
+      target: target,
+      predicted: failed ? null : res.predicted,
+      correct: !failed && res.predicted === target,
+      failed: failed,
+      by: failed ? 'no-data' : res.by,
+      energy: round5(failed ? (prof ? vecSum(prof) : 0) : res.energy),
+      diffEnergy: round5(failed ? 0 : res.diffEnergy),
+      similarities: mapRound(failed ? {} : res.similarities),
+      distances: mapRound(failed ? {} : res.distances),
+      frameStart: cap.acc.frameStart,
+      frameEnd: cap.acc.frameEnd,
+      frameCount: cap.acc.n,
+      profile: profArr,
+      frozenSuspect: frozenSuspect
+    };
+    t.trials.push(trial);
+    var fw = $('freezeWarn');
+    if (frozenSuspect) {
+      fw.textContent = '警告：この試行のプロファイルが直前の試行と完全に一致しました。音声キャプチャが凍結している疑いがあり、この結果は信用できません';
+    } else {
+      fw.textContent = '';
+    }
+    var el = $('trialResult');
+    if (failed) {
+      el.textContent = '測定失敗（データが取れませんでした。集計から除外されます）';
+      el.className = 'ng';
+    } else if (trial.correct) {
+      el.textContent = '正解（予測：' + ZONE_LABELS[trial.predicted] + '）';
+      el.className = 'ok';
+    } else {
+      el.textContent = '不正解（予測：' + (ZONE_LABELS[trial.predicted] || trial.predicted) + '）';
+      el.className = 'ng';
+    }
+    $('trialInfo').textContent = '問題 ' + (t.idx + 1) + ' / ' + TOTAL_TRIALS +
+      '（これまで ' + countCorrect() + ' / ' + validTrialCount() + ' 正解、測定失敗 ' + failedTrialCount() + '）';
+    updateJson();
+    // Tap check: first TAP_CHECKS usable hand-zone trials get one tap window.
+    if (!failed && target !== 'none' && t.tapChecksDone < TAP_CHECKS) {
+      t.tapChecksDone++;
+      $('tapInfo').textContent = 'タップ確認：手を置いたまま、机を1回タップしてください（計測が始まります）';
+      setTimeout(function () {
+        if (!S.test || S.capture) return;
+        startCapture('tap', target, TAP_MS);
+      }, 900);
+    } else {
+      nextBtn.disabled = false;
+    }
+  }
+  function finishTapCheck(cap) {
+    var t = S.test;
+    var detected = tapDetected(cap.vibMax, S.tapBaseline);
+    var rec = {
+      trial: t ? t.trials.length : null,
+      zone: cap.zone,
+      vibMax: round4(cap.vibMax),
+      vibBaseline: round4(S.tapBaseline),
+      detected: detected
+    };
+    S.tapChecks.push(rec);
+    $('tapInfo').textContent = 'タップ確認：振動 最大 ' + rec.vibMax +
+      '（ベースライン＝手なし較正の中央値 ' + rec.vibBaseline + '）→ ' + (detected ? 'タイミング検出できました' : '検出できませんでした');
+    nextBtn.disabled = false;
+    updateJson();
+  }
+  function nextTrial() {
+    var t = S.test; if (!t) return;
+    t.idx++;
+    if (t.idx >= TOTAL_TRIALS) finishTest();
+    else showTrial();
+  }
+  function finishTest() {
+    var t = S.test;
+    judgeBtn.disabled = true; nextBtn.disabled = true;
+    $('target').textContent = '終了';
+    var correct = countCorrect();
+    var valid = validTrialCount();
+    var failedN = failedTrialCount();
+    var acc = valid ? correct / valid : 0;
+    var cm = buildConfusionMatrix(t.trials);
+    var html = '<h2>最終結果</h2><div class="readout">正答率: <b>' +
+      (acc * 100).toFixed(1) + '%</b>（' + correct + ' / ' + valid + '、測定失敗 ' + failedN + ' 件は除外）' +
+      '　タップ検出: ' + S.tapChecks.filter(function (x) { return x.detected; }).length +
+      ' / ' + S.tapChecks.length + ' 回成功</div>';
+    html += '<h2>混同行列（行＝正解、列＝予測）</h2><table><tr><th>正解＼予測</th>';
+    for (var i = 0; i < ZONES.length; i++) html += '<th>' + ZONE_LABELS[ZONES[i]] + '</th>';
+    html += '</tr>';
+    for (var r = 0; r < ZONES.length; r++) {
+      html += '<tr><td>' + ZONE_LABELS[ZONES[r]] + '</td>';
+      for (var c = 0; c < ZONES.length; c++) {
+        var v = cm[ZONES[r]][ZONES[c]];
+        html += '<td' + (r === c ? ' class="diag"' : '') + '>' + v + '</td>';
+      }
+      html += '</tr>';
+    }
+    html += '</table>';
+    $('finalResult').innerHTML = html;
+    setStatus('テスト完了。正答率 ' + (acc * 100).toFixed(1) + '%（測定失敗 ' + failedN + ' 件）。「結果JSONをコピー」で記録を保存してください');
+    updateJson();
+  }
+  function mapRound(obj) {
+    var out = {};
+    for (var k in obj) if (Object.prototype.hasOwnProperty.call(obj, k)) out[k] = round4(obj[k]);
+    return out;
+  }
+
+  /* ---------- JSON ---------- */
+  function centroidJson(z) {
+    if (!S.centroids || !S.centroids[z]) return null;
+    var out = [];
+    for (var i = 0; i < S.centroids[z].length; i++) out.push(round5(S.centroids[z][i]));
+    return out;
+  }
+  function centroidDiffJson(z) {
+    if (!S.diffCentroids || !S.diffCentroids[z]) return null;
+    var out = [];
+    for (var i = 0; i < S.diffCentroids[z].length; i++) out.push(round5(S.diffCentroids[z][i]));
+    return out;
+  }
+  function buildJson() {
+    var calib = { samplesPerZone: CALIB_PER_ZONE, zones: {}, classifier: 'diff-centroid-euclid-live', tapVibBaseline: round4(S.tapBaseline) };
+    for (var i = 0; i < ZONES.length; i++) {
+      var z = ZONES[i];
+      var samples = [];
+      for (var j = 0; j < S.calib[z].samples.length; j++) {
+        var s = S.calib[z].samples[j];
+        samples.push({
+          energy: round5(s.energy), vibMax: round4(s.vibMax), vibRms: round4(s.vibRms),
+          frameStart: s.frameStart, frameEnd: s.frameEnd, frameCount: s.frameCount
+        });
+      }
+      calib.zones[z] = { sampleCount: samples.length, samples: samples, centroid: centroidJson(z), centroidDiff: centroidDiffJson(z) };
+    }
+    if (S.profileMeta) {
+      calib.profileBinCount = S.profileMeta.binCount;
+      calib.profileStartCm = S.profileMeta.startCm;
+      calib.profileStepCm = S.profileMeta.stepCm;
+    }
+    var test = null;
+    if (S.test) {
+      var correct = countCorrect();
+      test = {
+        totalTrials: TOTAL_TRIALS,
+        completedTrials: S.test.trials.length,
+        failedTrials: failedTrialCount(),
+        correctCount: correct,
+        accuracy: validTrialCount() ? correct / validTrialCount() : null,
+        confusionMatrix: buildConfusionMatrix(S.test.trials),
+        trials: S.test.trials
+      };
+    }
+    var live = null;
+    if (S.live && S.live.results && S.live.results.length) {
+      var lok = 0, lvalid = 0;
+      for (var li = 0; li < S.live.results.length; li++)
+        if (!S.live.results[li].failed) { lvalid++; if (S.live.results[li].correct) lok++; }
+      live = {
+        method: 'per-frame majority of last ' + LIVE_WIN + ' frames; verify windows ' + VERIFY_MS + 'ms scored by majority',
+        totalWindows: S.live.results.length,
+        failedWindows: S.live.results.length - lvalid,
+        correctCount: lok,
+        accuracy: lvalid ? lok / lvalid : null,
+        confusionMatrix: buildConfusionMatrix(S.live.results),
+        windows: S.live.results
+      };
+    }
+    return {
+      app: 'sonic-live',
+      version: 5,
+      classifier: 'diff-centroid-euclid-live',
+      createdAt: new Date().toISOString(),
+      environment: {
+        userAgent: navigator.userAgent,
+        sampleRate: S.fs,
+        chirp: { f0: S.f0, f1: S.f1, chirpMs: CHIRP_MS, periodMs: PERIOD_MS, txGain: TX_GAIN },
+        micInput: {
+          maxAbs: S.micMaxAbs,
+          clipRate: S.micN ? S.micClipN / S.micN : 0,
+          clipThreshold: 0.999,
+          samples: S.micN
+        },
+        audioRequested: S.requestedConstraints,
+        audioTrackSettings: S.trackSettings,
+        motion: {
+          available: S.motionAvailable,
+          permission: S.motionPermission,
+          mode: S.vibMode,
+          measuredIntervalMs: S.vib ? S.vib.meanIntervalMs() : null
+        }
+      },
+      anchorLagSamples: S.anchor,
+      binCm: binCm(),
+      diagnostics: {
+        frameSeq: S.gate ? S.gate.seq : 0,
+        audioStallCount: S.stallCount,
+        streamReacquireCount: S.recoveryCount
+      },
+      placement: 'flat',
+      noiseFloor: S.noiseFloor,
+      calibration: calib,
+      test: test,
+      live: live,
+      tapChecks: S.tapChecks
+    };
+  }
+  function updateJson() { $('jsonOut').textContent = JSON.stringify(buildJson(), null, 2); }
+
+  /* ---------- drawing ---------- */
+  function drawProfile() {
+    var cv = $('profileCanvas'), ctx = cv.getContext('2d');
+    var W = cv.width, H = cv.height;
+    ctx.fillStyle = '#111'; ctx.fillRect(0, 0, W, H);
+    if (!S.curDelta) return;
+    var delta = S.curDelta, max = 0.02, i;
+    for (i = 0; i < delta.length; i++) if (delta[i] > max) max = delta[i];
+    var bw = W / delta.length;
+    ctx.fillStyle = '#4ade80';
+    for (i = 0; i < delta.length; i++) {
+      var h = (delta[i] / max) * (H - 22);
+      ctx.fillRect(i * bw, H - 18 - h, Math.max(1, bw - 0.5), h);
+    }
+    ctx.fillStyle = '#aaa'; ctx.font = '20px sans-serif';
+    var ticks = [0, 25, 50, 75, 100];
+    for (i = 0; i < ticks.length; i++) {
+      var x = ((samplesForCm(ticks[i]) - MIN_BIN) / PROFILE_BINS) * W;
+      if (x < 0 || x > W - 30) continue;
+      ctx.fillText(ticks[i] + (ticks[i] === 100 ? 'cm' : ''), x, H - 2);
+    }
+  }
+  function drawLoop() {
+    drawProfile();
+    $('roUltra').textContent = S.curEnergy ? S.curEnergy.toFixed(4) : '-';
+    $('roNoise').textContent = (S.noiseFloor === null) ? '-' : S.noiseFloor.toFixed(4);
+    $('roMicMax').textContent = S.micN ? S.micMaxAbs.toFixed(3) : '-';
+    $('roMicClip').textContent = S.micN ? (100 * S.micClipN / S.micN).toFixed(3) + '%' : '-';
+    if (S.vib) {
+      $('roVib').textContent = S.vib.current.toFixed(3);
+      var iv = S.vib.meanIntervalMs();
+      $('roVibInt').textContent = iv ? iv.toFixed(1) : '-';
+    }
+    if (S.running) requestAnimationFrame(drawLoop);
+  }
+
+  /* ---------- motion ---------- */
+  function onMotion(e) {
+    var a = e.acceleration, g = e.accelerationIncludingGravity;
+    var src = null, mode = null;
+    if (a && a.x !== null && a.y !== null && a.z !== null) { src = a; mode = 'accel'; }
+    else if (g && g.x !== null) { src = g; mode = 'gravity'; }
+    if (!src) return;
+    S.motionAvailable = true;
+    if (!S.vib || S.vibMode !== mode) { S.vib = new VibProcessor(mode); S.vibMode = mode; }
+    var mag = S.vib.process(src.x || 0, src.y || 0, src.z || 0, performance.now());
+    if (S.capture) {
+      S.capture.vibSumSq += mag * mag;
+      if (mag > S.capture.vibMax) S.capture.vibMax = mag;
+      S.capture.vibN++;
+    }
+  }
+
+  /* ---------- start ---------- */
+  function start() {
+    startBtn.disabled = true;
+    setStatus('許可を待っています…');
+    var motionPromise = Promise.resolve();
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      motionPromise = DeviceMotionEvent.requestPermission().then(function (r) {
+        S.motionPermission = r;
+      }).catch(function (err) { S.motionPermission = 'error: ' + err.message; });
+    } else {
+      S.motionPermission = 'not-required';
+    }
+    window.addEventListener('devicemotion', onMotion);
+
+    motionPromise.then(function () {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      S.ctx = new AC();
+      S.fs = S.ctx.sampleRate;
+      S.f1 = Math.min(22000, S.fs * 0.46);
+      S.f0 = Math.min(18000, S.fs * 0.40);
+      S.chirp = makeChirpPair(S.fs, S.f0, S.f1, CHIRP_MS / 1000);
+      S.chirpN = S.chirp.i.length;
+      S.periodN = Math.round(S.fs * PERIOD_MS / 1000);
+      S.segLen = S.periodN + S.chirpN + 320;
+      S.ringLen = S.fs * 4;
+      S.ring = new Float32Array(S.ringLen);
+      $('roFs').textContent = S.fs;
+
+      S.requestedConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+      return navigator.mediaDevices.getUserMedia({ audio: S.requestedConstraints, video: false });
+    }).then(function (stream) {
+      S.micStream = stream;
+      var track = stream.getAudioTracks()[0];
+      if (track && track.getSettings) {
+        S.trackSettings = track.getSettings();
+        var ts = S.trackSettings;
+        $('roConstraints').textContent =
+          'echoCancellation=' + ts.echoCancellation +
+          ', noiseSuppression=' + ts.noiseSuppression +
+          ', autoGainControl=' + ts.autoGainControl +
+          (ts.sampleRate ? ', trackSampleRate=' + ts.sampleRate : '');
+      }
+      var mic = S.ctx.createMediaStreamSource(stream);
+      var proc = S.ctx.createScriptProcessor(4096, 1, 1);
+      proc.onaudioprocess = onAudioProcess;
+      S.micSource = mic; S.procNode = proc;
+      var mute = S.ctx.createGain(); mute.gain.value = 0;
+      mic.connect(proc); proc.connect(mute); mute.connect(S.ctx.destination);
+      if (S.ctx.state === 'suspended') S.ctx.resume();
+      startTx();
+      S.gate = new FrameGate();
+      S.watchWriteAbs = S.writeAbs;
+      S.watchLastProgress = performance.now();
+      S.stalled = false; S.stallCount = 0;
+      $('audioWarn').textContent = '';
+      $('freezeWarn').textContent = '';
+      S.running = true;
+      S.startedAt = new Date();
+      S.state = 'settle'; S.stateT0 = performance.now();
+      setStatus('開始しました。手をスマホから離してください（背景取得の準備中）');
+      bgBtn.disabled = false;
+      setInterval(function () {
+        if (S.state === 'settle' && performance.now() - S.stateT0 > 600) {
+          S.state = 'bg'; S.bgSum = null;
+        }
+        processTick();
+      }, 70);
+      requestAnimationFrame(drawLoop);
+      updateJson();
+    }).catch(function (err) {
+      setStatus('開始に失敗しました: ' + err.name + ' ' + err.message + '（https で開いているか、マイク許可を確認してください）');
+      startBtn.disabled = false;
+    });
+  }
+
+  startBtn.addEventListener('click', start);
+  bgBtn.addEventListener('click', function () {
+    if (!S.running) return;
+    S.bg = null; S.noiseFloor = null; S.capture = null;
+    S.gate = new FrameGate();
+    $('freezeWarn').textContent = '';
+    resetCalib();
+    refreshCalibUI();
+    S.state = 'settle'; S.stateT0 = performance.now();
+    enableCalibButtons(false);
+    judgeBtn.disabled = true; nextBtn.disabled = true; testStartBtn.disabled = true;
+    copyBtn.disabled = true;
+    $('target').textContent = '−';
+    $('finalResult').innerHTML = '';
+    setStatus('背景を取り直します（較正とテスト結果もリセットされました）。手をスマホから離してください');
+    updateJson();
+  });
+  var calibBtns = document.querySelectorAll('button.calib');
+  for (var i = 0; i < calibBtns.length; i++) {
+    calibBtns[i].addEventListener('click', function () {
+      if (S.state !== 'ready' || S.capture) return;
+      var zone = this.getAttribute('data-zone');
+      if (S.calib[zone].samples.length >= CALIB_PER_ZONE) {
+        setStatus('「' + ZONE_LABELS[zone] + '」の較正は完了しています（取り直す場合は背景を取り直してください）');
+        return;
+      }
+      startCapture('calib', zone, CALIB_MS);
+    });
+  }
+  testStartBtn.addEventListener('click', startTest);
+  judgeBtn.addEventListener('click', function () {
+    if (!S.test || S.capture) return;
+    startCapture('judge', S.test.sequence[S.test.idx], JUDGE_MS);
+  });
+  nextBtn.addEventListener('click', nextTrial);
+  copyBtn.addEventListener('click', function () {
+    var text = JSON.stringify(buildJson(), null, 2);
+    $('jsonOut').textContent = text;
+    function done() { setStatus('結果JSONをコピーしました'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  });
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+})();
+}
+</script>
+</body>
+</html>
