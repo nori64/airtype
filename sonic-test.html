@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-<title>超音波センシング計測プローブ v2（位置判別）</title>
+<title>超音波センシング計測プローブ v3（配置A/B比較）</title>
 <style>
   body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 12px; color: #111; background: #fafafa; }
   h1 { font-size: 18px; margin: 4px 0 8px; }
@@ -14,6 +14,7 @@
   button.primary { background: #0a6cff; color: #fff; border-color: #0a6cff; }
   button.phase { display: block; width: 100%; text-align: left; margin: 6px 0; }
   button.phase.active { background: #ffe08a; }
+  button.place.active { background: #0a6cff; color: #fff; border-color: #0a6cff; }
   #status { font-size: 14px; margin: 8px 0; font-weight: bold; }
   .readout { font-size: 13px; line-height: 1.6; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 8px 10px; }
   .readout b { display: inline-block; min-width: 5.5em; }
@@ -29,14 +30,20 @@
 </style>
 </head>
 <body>
-<h1>超音波センシング計測プローブ v2</h1>
+<h1>超音波センシング計測プローブ v3</h1>
 <div class="notes">
   ・高い音がかすかに聞こえる場合があります<br>
   ・イヤホンを外してスピーカーで使ってください<br>
-  ・スマホは机に画面を上にしてベタ置きし、充電口のある下辺を自分の方に向けてください<br>
-  ・手はスマホの下辺の前方の机の上で動かしてください（画面の上では反応しません）<br>
-  ・開始したら、背景取得が終わるまで手をスマホから離してください
+  ・<span id="notePlace1">スマホは机に画面を上にしてベタ置きし、充電口のある下辺を自分の方に向けてください</span><br>
+  ・<span id="notePlace2">手はスマホの下辺の前方の机の上で動かしてください（画面の上では反応しません）</span><br>
+  ・開始したら、背景取得が終わるまで手をスマホから離してください<br>
+  ・配置を切り替えると、その配置の背景を取り直します（配置ごとに背景は別々に保持されます）
 </div>
+
+<h2>配置の選択</h2>
+<p><button id="placeFlat" class="place active">A ベタ置き</button>
+<button id="placeUpright" class="place">B 立てかけ</button>
+<span id="placeState" class="small">配置A ベタ置き：背景 未取得</span></p>
 
 <p><button id="startBtn" class="primary">開始（マイク・モーション許可）</button>
 <button id="bgBtn" disabled>背景を取り直す</button></p>
@@ -79,7 +86,7 @@
 
 <p><button id="copyBtn" disabled>結果JSONをコピー</button></p>
 <pre id="jsonOut">{}</pre>
-<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、静止時の背景を差し引いた変化分を表示します。v2 では手の位置（左／中央／右／近い／遠い）ごとに平均エコープロファイルの形を記録し、位置判別ができるかを検証します。タップ音は可聴帯域（300Hz〜4kHz）のトランジェント、振動は加速度の高域成分を別チャンネルで同時計測します。</p>
+<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、静止時の背景を差し引いた変化分を表示します。手の位置（左／中央／右／近い／遠い）ごとに平均エコープロファイルの形を記録し、位置判別ができるかを検証します。タップ音は可聴帯域（300Hz〜4kHz）のトランジェント、振動は加速度の高域成分を別チャンネルで同時計測します。v3 では配置A（ベタ置き）と配置B（立てかけ）を切り替えて測れ、背景・ノイズフロア・フェーズ結果は配置ごとに別々に保持され、結果JSONには両配置分がまとめて入ります。</p>
 
 <script>
 'use strict';
@@ -295,6 +302,16 @@ PhaseStats.prototype.summary = function (tapCount, tapMax) {
   };
 };
 
+/* Per-placement storage: background profile, noise floor and phase results
+   are kept separately for each placement (flat / upright) so switching the
+   placement never mixes the two data sets. */
+function newPlacementData() {
+  return { bg: null, noiseFloor: null, results: {} };
+}
+function createPlacements() {
+  return { flat: newPlacementData(), upright: newPlacementData() };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     SPEED_OF_SOUND_CM: SPEED_OF_SOUND_CM,
@@ -308,7 +325,9 @@ if (typeof module !== 'undefined' && module.exports) {
     Biquad: Biquad,
     TapDetector: TapDetector,
     VibProcessor: VibProcessor,
-    PhaseStats: PhaseStats
+    PhaseStats: PhaseStats,
+    newPlacementData: newPlacementData,
+    createPlacements: createPlacements
   };
 }
 
@@ -331,20 +350,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     ctx: null, micStream: null, trackSettings: null, requestedConstraints: null,
     ring: null, ringLen: 0, writeAbs: 0,
     anchor: null, lastAnchorCheck: 0,
+    placement: 'flat', // 'flat' (A) | 'upright' (B)
+    placements: createPlacements(),
     state: 'idle', // settle -> bg -> noise -> ready
-    stateT0: 0, bgSum: null, bgN: 0, bg: null,
-    noiseVals: [], noiseFloor: null,
+    stateT0: 0, bgSum: null, bgN: 0,
+    noiseVals: [],
     tapDet: null,
     vib: null, vibMode: null, motionPermission: 'unknown', motionAvailable: false,
     curEnergy: 0, curDelta: null,
     micMaxAbs: 0, micClipN: 0, micN: 0,
     series: [], // {t, e}
     activePhase: null, // {key, stats, endsAt}
-    results: {},
     startedAt: null
   };
 
   function setStatus(s) { statusEl.textContent = s; }
+  function cur() { return S.placements[S.placement]; }
 
   function binCm() { return SPEED_OF_SOUND_CM / (2 * S.fs); }
   function samplesForCm(cm) { return cm * 2 * S.fs / SPEED_OF_SOUND_CM; }
@@ -414,17 +435,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       S.bgN++;
       setStatus('背景取得中… そのまま手を離してください (' + S.bgN + '/12)');
       if (S.bgN >= 12) {
-        S.bg = new Float32Array(PROFILE_BINS);
-        for (var k = 0; k < PROFILE_BINS; k++) S.bg[k] = S.bgSum[k] / S.bgN;
+        cur().bg = new Float32Array(PROFILE_BINS);
+        for (var k = 0; k < PROFILE_BINS; k++) cur().bg[k] = S.bgSum[k] / S.bgN;
         S.bgSum = null; S.noiseVals = [];
         S.state = 'noise'; S.stateT0 = now;
         setStatus('ノイズフロア計測中… そのまま手を離してください');
       }
       return;
     }
-    if (!S.bg) return;
+    if (!cur().bg) return;
 
-    var delta = profileDeltaAbs(prof, S.bg);
+    var delta = profileDeltaAbs(prof, cur().bg);
     var energy = sumAbs(delta);
     S.curDelta = delta; S.curEnergy = energy;
     S.series.push({ t: now, e: energy });
@@ -434,12 +455,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       S.noiseVals.push(energy);
       if (now - S.stateT0 >= 1000) {
         var s = 0; for (var m = 0; m < S.noiseVals.length; m++) s += S.noiseVals[m];
-        S.noiseFloor = S.noiseVals.length ? s / S.noiseVals.length : 0;
+        cur().noiseFloor = S.noiseVals.length ? s / S.noiseVals.length : 0;
         S.state = 'ready';
         setStatus('準備完了。フェーズボタンを押して計測してください');
         enablePhaseButtons(true);
         copyBtn.disabled = false;
         updateJson();
+        refreshPlacementUI();
       }
       return;
     }
@@ -453,15 +475,81 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
+  /* ---------- placements ---------- */
+  var PLACEMENTS = {
+    flat: {
+      name: '配置A ベタ置き',
+      note1: 'スマホは机に画面を上にしてベタ置きし、充電口のある下辺を自分の方に向けてください',
+      note2: '手はスマホの下辺の前方の机の上で動かしてください（画面の上では反応しません）'
+    },
+    upright: {
+      name: '配置B 立てかけ',
+      note1: 'スマホは横向きに立てて、画面を自分の方に向けてください',
+      note2: '手はスマホの手前の机の上で動かしてください'
+    }
+  };
+  function refreshPlacementUI() {
+    var p = PLACEMENTS[S.placement];
+    $('notePlace1').textContent = p.note1;
+    $('notePlace2').textContent = p.note2;
+    $('placeFlat').classList.toggle('active', S.placement === 'flat');
+    $('placeUpright').classList.toggle('active', S.placement === 'upright');
+    var btns = document.querySelectorAll('button.phase');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].textContent = PHASE_LABELS[S.placement][btns[i].getAttribute('data-phase')];
+    }
+    var d = cur();
+    $('placeState').textContent = p.name + '：背景 ' + (d.bg ?
+      '取得済み（ノイズフロア ' + (d.noiseFloor === null ? '-' : d.noiseFloor.toFixed(4)) + '）' :
+      '未取得（開始時または切替時に取り直します）');
+  }
+  function setPlaceButtonsEnabled(on) {
+    $('placeFlat').disabled = !on;
+    $('placeUpright').disabled = !on;
+  }
+  function setPlacement(key) {
+    if (S.activePhase || key === S.placement) { refreshPlacementUI(); return; }
+    S.placement = key;
+    // geometry changed: re-detect the direct-path anchor and clear the live view
+    S.anchor = null; S.series = []; S.curDelta = null; S.curEnergy = 0;
+    renderResultsReset();
+    renderResults();
+    updateJson();
+    if (!S.running) { refreshPlacementUI(); return; }
+    if (cur().bg) {
+      S.state = 'ready';
+      enablePhaseButtons(true);
+      copyBtn.disabled = false;
+      setStatus(PLACEMENTS[key].name + 'に切り替えました（この配置の背景は取得済み）。そのままフェーズ計測できます');
+    } else {
+      S.state = 'settle'; S.stateT0 = performance.now(); S.bgSum = null;
+      enablePhaseButtons(false);
+      copyBtn.disabled = true;
+      setStatus(PLACEMENTS[key].name + 'に切り替えました。この配置の背景を取り直します。手をスマホから離してください');
+    }
+    refreshPlacementUI();
+  }
+
   /* ---------- phases ---------- */
   var PHASE_LABELS = {
-    still: '1. 静止（手を離す）',
-    left: '2. 左（下辺の前方・左側に手をかざす）',
-    center: '3. 中央（下辺の前方・中央に手をかざす）',
-    right: '4. 右（下辺の前方・右側に手をかざす）',
-    near: '5. 近い（下辺から約10cm）',
-    far: '6. 遠い（下辺から約25cm）',
-    tap: '7. タップ（下辺の前方の机を叩く）'
+    flat: {
+      still: '1. 静止（手を離す）',
+      left: '2. 左（下辺の前方・左側に手をかざす）',
+      center: '3. 中央（下辺の前方・中央に手をかざす）',
+      right: '4. 右（下辺の前方・右側に手をかざす）',
+      near: '5. 近い（下辺から約10cm）',
+      far: '6. 遠い（下辺から約25cm）',
+      tap: '7. タップ（下辺の前方の机を叩く）'
+    },
+    upright: {
+      still: '1. 静止（手を離す）',
+      left: '2. 左（スマホの手前・左側に手をかざす）',
+      center: '3. 中央（スマホの手前・中央に手をかざす）',
+      right: '4. 右（スマホの手前・右側に手をかざす）',
+      near: '5. 近い（スマホから約10cm手前）',
+      far: '6. 遠い（スマホから約25cm手前）',
+      tap: '7. タップ（スマホの手前の机を叩く）'
+    }
   };
   function enablePhaseButtons(on) {
     var btns = document.querySelectorAll('button.phase');
@@ -470,18 +558,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   function startPhase(key) {
     if (S.state !== 'ready' || S.activePhase) return;
     if (S.tapDet) S.tapDet.resetPhase();
-    S.activePhase = { key: key, label: PHASE_LABELS[key], stats: new PhaseStats(), endsAt: performance.now() + PHASE_MS };
+    S.activePhase = { key: key, label: PHASE_LABELS[S.placement][key], stats: new PhaseStats(), endsAt: performance.now() + PHASE_MS };
     var btns = document.querySelectorAll('button.phase');
     for (var i = 0; i < btns.length; i++) {
       btns[i].disabled = true;
       if (btns[i].getAttribute('data-phase') === key) btns[i].classList.add('active');
     }
-    setStatus('フェーズ「' + PHASE_LABELS[key] + '」計測中… 残り 5.0秒');
+    setPlaceButtonsEnabled(false);
+    setStatus('フェーズ「' + PHASE_LABELS[S.placement][key] + '」計測中… 残り 5.0秒');
   }
   function finishPhase() {
     var ap = S.activePhase; if (!ap) return;
     var sum = ap.stats.summary(S.tapDet ? S.tapDet.phaseCount : 0, S.tapDet ? S.tapDet.phaseMax : 0);
     sum.durationMs = PHASE_MS;
+    sum.placement = S.placement;
     var mean = ap.stats.meanProfile();
     if (mean) {
       var bc = binCm();
@@ -495,11 +585,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       sum.profileStartCm = Math.round(MIN_BIN * bc * 10) / 10;
       sum.profileStepCm = Math.round(ds.step * bc * 100) / 100;
     }
-    S.results[ap.key] = sum;
+    cur().results[ap.key] = sum;
     S.activePhase = null;
     var btns = document.querySelectorAll('button.phase');
     for (var i = 0; i < btns.length; i++) btns[i].classList.remove('active');
     enablePhaseButtons(true);
+    setPlaceButtonsEnabled(true);
     setStatus('フェーズ「' + ap.label + '」完了');
     renderResults();
     updateJson();
@@ -508,7 +599,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   function renderResults() {
     var keys = ['still', 'left', 'center', 'right', 'near', 'far', 'tap'];
     for (var i = 0; i < keys.length; i++) {
-      var r = S.results[keys[i]]; if (!r) continue;
+      var r = cur().results[keys[i]]; if (!r) continue;
       var row = document.querySelector('tr[data-row="' + keys[i] + '"]');
       if (!row) continue;
       var c = row.children;
@@ -522,10 +613,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   /* ---------- JSON ---------- */
+  function placementJson(key) {
+    var p = S.placements[key];
+    return { noiseFloor: p.noiseFloor, phases: p.results };
+  }
   function buildJson() {
     return {
       app: 'sonic-probe',
-      version: 2,
+      version: 3,
       createdAt: new Date().toISOString(),
       environment: {
         userAgent: navigator.userAgent,
@@ -548,8 +643,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       },
       anchorLagSamples: S.anchor,
       binCm: binCm(),
-      noiseFloor: S.noiseFloor,
-      phases: S.results
+      placement: S.placement,
+      placements: {
+        flat: placementJson('flat'),
+        upright: placementJson('upright')
+      },
+      noiseFloor: cur().noiseFloor,
+      phases: cur().results
     };
   }
   function updateJson() { $('jsonOut').textContent = JSON.stringify(buildJson(), null, 2); }
@@ -581,7 +681,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var W = cv.width, H = cv.height;
     ctx.fillStyle = '#111'; ctx.fillRect(0, 0, W, H);
     if (S.series.length < 2) return;
-    var now = S.series[S.series.length - 1].t, max = (S.noiseFloor || 0) * 3, i;
+    var now = S.series[S.series.length - 1].t, max = (cur().noiseFloor || 0) * 3, i;
     for (i = 0; i < S.series.length; i++) if (S.series[i].e > max) max = S.series[i].e;
     if (max <= 0) max = 1;
     ctx.strokeStyle = '#facc15'; ctx.lineWidth = 2; ctx.beginPath();
@@ -591,8 +691,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
-    if (S.noiseFloor !== null) {
-      var ny = H - 4 - (S.noiseFloor / max) * (H - 10);
+    if (cur().noiseFloor !== null) {
+      var ny = H - 4 - (cur().noiseFloor / max) * (H - 10);
       ctx.strokeStyle = '#666'; ctx.lineWidth = 1; ctx.beginPath();
       ctx.moveTo(0, ny); ctx.lineTo(W, ny); ctx.stroke();
     }
@@ -600,7 +700,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   function drawLoop() {
     drawProfile(); drawSeries();
     $('roUltra').textContent = S.curEnergy ? S.curEnergy.toFixed(4) : '-';
-    $('roNoise').textContent = (S.noiseFloor === null) ? '-' : S.noiseFloor.toFixed(4);
+    $('roNoise').textContent = (cur().noiseFloor === null) ? '-' : cur().noiseFloor.toFixed(4);
     $('roMicMax').textContent = S.micN ? S.micMaxAbs.toFixed(3) : '-';
     $('roMicClip').textContent = S.micN ? (100 * S.micClipN / S.micN).toFixed(3) + '%' : '-';
     if (S.tapDet) {
@@ -700,11 +800,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   startBtn.addEventListener('click', start);
   bgBtn.addEventListener('click', function () {
     if (!S.running) return;
-    S.results = {}; renderResultsReset();
+    cur().results = {}; renderResultsReset();
     S.state = 'settle'; S.stateT0 = performance.now();
-    S.bg = null; S.noiseFloor = null; S.activePhase = null;
+    cur().bg = null; cur().noiseFloor = null; S.activePhase = null;
     enablePhaseButtons(false); copyBtn.disabled = true;
-    setStatus('背景を取り直します。手をスマホから離してください');
+    setStatus('背景を取り直します（' + PLACEMENTS[S.placement].name + 'のみ。他の配置の背景と結果は保持されます）。手をスマホから離してください');
+    refreshPlacementUI();
   });
   function renderResultsReset() {
     var rows = document.querySelectorAll('tr[data-row]');
@@ -717,6 +818,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   for (var i = 0; i < phaseBtns.length; i++) {
     phaseBtns[i].addEventListener('click', function () { startPhase(this.getAttribute('data-phase')); });
   }
+  $('placeFlat').addEventListener('click', function () { setPlacement('flat'); });
+  $('placeUpright').addEventListener('click', function () { setPlacement('upright'); });
+  refreshPlacementUI();
   copyBtn.addEventListener('click', function () {
     var text = JSON.stringify(buildJson(), null, 2);
     $('jsonOut').textContent = text;
