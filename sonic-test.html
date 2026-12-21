@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-<title>超音波センシング計測プローブ（3チャンネル）</title>
+<title>超音波センシング計測プローブ v2（位置判別）</title>
 <style>
   body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 12px; color: #111; background: #fafafa; }
   h1 { font-size: 18px; margin: 4px 0 8px; }
@@ -29,11 +29,12 @@
 </style>
 </head>
 <body>
-<h1>超音波センシング計測プローブ</h1>
+<h1>超音波センシング計測プローブ v2</h1>
 <div class="notes">
   ・高い音がかすかに聞こえる場合があります<br>
   ・イヤホンを外してスピーカーで使ってください<br>
-  ・スマホは机に画面を上にしてベタ置きしてください<br>
+  ・スマホは机に画面を上にしてベタ置きし、充電口のある下辺を自分の方に向けてください<br>
+  ・手はスマホの下辺の前方の机の上で動かしてください（画面の上では反応しません）<br>
   ・開始したら、背景取得が終わるまで手をスマホから離してください
 </div>
 
@@ -46,6 +47,7 @@
   <div><b>超音波</b> モーションエネルギー現在値: <span id="roUltra">-</span> ／ ノイズフロア: <span id="roNoise">-</span></div>
   <div><b>タップ音</b> エンベロープ現在値: <span id="roTapEnv">-</span> ／ 累計検出: <span id="roTapCount">0</span>回</div>
   <div><b>振動</b> 現在値: <span id="roVib">-</span> m/s² ／ 実測間隔: <span id="roVibInt">-</span> ms</div>
+  <div><b>マイク入力</b> 最大振幅: <span id="roMicMax">-</span> ／ クリップ率: <span id="roMicClip">-</span>（1.0に近い最大振幅と高いクリップ率は飽和のサイン）</div>
   <div><b>環境</b> サンプルレート: <span id="roFs">-</span> Hz ／ 適用された音声制約: <span id="roConstraints">-</span></div>
 </div>
 
@@ -56,22 +58,28 @@
 
 <h2>フェーズ計測（各5秒）</h2>
 <button class="phase" data-phase="still" disabled>1. 静止（手を離す）</button>
-<button class="phase" data-phase="hover" disabled>2. 手をかざす（スマホの上15cmで静止）</button>
-<button class="phase" data-phase="move" disabled>3. 手を動かす（上で左右にゆっくり）</button>
-<button class="phase" data-phase="tap" disabled>4. タップ（スマホの横の机を指で叩く）</button>
+<button class="phase" data-phase="left" disabled>2. 左（下辺の前方・左側に手をかざす）</button>
+<button class="phase" data-phase="center" disabled>3. 中央（下辺の前方・中央に手をかざす）</button>
+<button class="phase" data-phase="right" disabled>4. 右（下辺の前方・右側に手をかざす）</button>
+<button class="phase" data-phase="near" disabled>5. 近い（下辺から約10cm）</button>
+<button class="phase" data-phase="far" disabled>6. 遠い（下辺から約25cm）</button>
+<button class="phase" data-phase="tap" disabled>7. タップ（下辺の前方の机を叩く）</button>
 
 <h2>フェーズ別集計</h2>
 <table>
   <tr><th>フェーズ</th><th>超音波 平均</th><th>超音波 最大</th><th>タップ音 回数</th><th>タップ音 最大</th><th>振動 RMS</th><th>振動 最大</th></tr>
   <tr data-row="still"><td>1. 静止</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
-  <tr data-row="hover"><td>2. かざす</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
-  <tr data-row="move"><td>3. 動かす</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
-  <tr data-row="tap"><td>4. タップ</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+  <tr data-row="left"><td>2. 左</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+  <tr data-row="center"><td>3. 中央</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+  <tr data-row="right"><td>4. 右</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+  <tr data-row="near"><td>5. 近い</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+  <tr data-row="far"><td>6. 遠い</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+  <tr data-row="tap"><td>7. タップ</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
 </table>
 
 <p><button id="copyBtn" disabled>結果JSONをコピー</button></p>
 <pre id="jsonOut">{}</pre>
-<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms）の反射エコーを相関処理し、静止時の背景を差し引いた変化分を表示します。タップ音は可聴帯域（300Hz〜4kHz）のトランジェント、振動は加速度の高域成分を別チャンネルで同時計測します。</p>
+<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、静止時の背景を差し引いた変化分を表示します。v2 では手の位置（左／中央／右／近い／遠い）ごとに平均エコープロファイルの形を記録し、位置判別ができるかを検証します。タップ音は可聴帯域（300Hz〜4kHz）のトランジェント、振動は加速度の高域成分を別チャンネルで同時計測します。</p>
 
 <script>
 'use strict';
@@ -138,6 +146,30 @@ function profileDeltaAbs(cur, bg) {
   return out;
 }
 function sumAbs(arr) { var s = 0; for (var i = 0; i < arr.length; i++) s += Math.abs(arr[i]); return s; }
+function argMax(arr) {
+  var bi = 0;
+  for (var i = 1; i < arr.length; i++) if (arr[i] > arr[bi]) bi = i;
+  return bi;
+}
+/* Downsample a profile to at most maxBins values by block-averaging.
+   Returns {values: Float32Array, step: source bins per output bin}. */
+function downsampleProfile(profile, maxBins) {
+  var len = profile.length;
+  if (len <= maxBins) {
+    var copy = new Float32Array(len);
+    for (var i = 0; i < len; i++) copy[i] = profile[i];
+    return { values: copy, step: 1 };
+  }
+  var step = Math.ceil(len / maxBins);
+  var n = Math.ceil(len / step);
+  var out = new Float32Array(n);
+  for (var k = 0; k < n; k++) {
+    var from = k * step, to = Math.min(len, from + step), s = 0;
+    for (var j = from; j < to; j++) s += profile[j];
+    out[k] = s / (to - from);
+  }
+  return { values: out, step: step };
+}
 
 /* RBJ biquad (lowpass / highpass) */
 function Biquad(type, fs, f, Q) {
@@ -228,13 +260,27 @@ VibProcessor.prototype.meanIntervalMs = function () {
   return this.intervalN ? this.intervalSum / this.intervalN : null;
 };
 
-/* Per-phase aggregation (tap fields are read from TapDetector at phase end). */
+/* Per-phase aggregation (tap fields are read from TapDetector at phase end).
+   Also accumulates the mean background-subtracted echo profile so the
+   profile shape per hand position can be compared afterwards. */
 function PhaseStats() { this.reset(); }
 PhaseStats.prototype.reset = function () {
   this.uSum = 0; this.uMax = 0; this.uN = 0;
   this.vSumSq = 0; this.vMax = 0; this.vN = 0;
+  this.profSum = null; this.profN = 0;
 };
 PhaseStats.prototype.addUltra = function (e) { this.uSum += e; if (e > this.uMax) this.uMax = e; this.uN++; };
+PhaseStats.prototype.addProfile = function (delta) {
+  if (!this.profSum) this.profSum = new Float32Array(delta.length);
+  for (var i = 0; i < delta.length; i++) this.profSum[i] += delta[i];
+  this.profN++;
+};
+PhaseStats.prototype.meanProfile = function () {
+  if (!this.profSum || !this.profN) return null;
+  var out = new Float32Array(this.profSum.length);
+  for (var i = 0; i < out.length; i++) out[i] = this.profSum[i] / this.profN;
+  return out;
+};
 PhaseStats.prototype.addVib = function (m) { this.vSumSq += m * m; if (m > this.vMax) this.vMax = m; this.vN++; };
 PhaseStats.prototype.summary = function (tapCount, tapMax) {
   return {
@@ -257,6 +303,8 @@ if (typeof module !== 'undefined' && module.exports) {
     findAnchor: findAnchor,
     profileDeltaAbs: profileDeltaAbs,
     sumAbs: sumAbs,
+    argMax: argMax,
+    downsampleProfile: downsampleProfile,
     Biquad: Biquad,
     TapDetector: TapDetector,
     VibProcessor: VibProcessor,
@@ -272,7 +320,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   var $ = function (id) { return document.getElementById(id); };
   var startBtn = $('startBtn'), bgBtn = $('bgBtn'), copyBtn = $('copyBtn'), statusEl = $('status');
 
-  var CHIRP_MS = 50, PERIOD_MS = 100, TX_GAIN = 0.5;
+  var CHIRP_MS = 50, PERIOD_MS = 100, TX_GAIN = 0.9;
   var MIN_BIN = 10, PROFILE_BINS = 290; // ~3.6cm .. ~107cm at 48kHz
   var PHASE_MS = 5000;
 
@@ -289,6 +337,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     tapDet: null,
     vib: null, vibMode: null, motionPermission: 'unknown', motionAvailable: false,
     curEnergy: 0, curDelta: null,
+    micMaxAbs: 0, micClipN: 0, micN: 0,
     series: [], // {t, e}
     activePhase: null, // {key, stats, endsAt}
     results: {},
@@ -316,7 +365,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var input = e.inputBuffer.getChannelData(0);
     var ring = S.ring, rl = S.ringLen;
     for (var i = 0; i < input.length; i++) {
-      ring[S.writeAbs % rl] = input[i];
+      var v = input[i], a = v < 0 ? -v : v;
+      if (a > S.micMaxAbs) S.micMaxAbs = a;
+      if (a >= 0.999) S.micClipN++;
+      S.micN++;
+      ring[S.writeAbs % rl] = v;
       S.writeAbs++;
     }
     if (S.tapDet) S.tapDet.processBlock(input);
@@ -393,6 +446,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     if (S.activePhase) {
       S.activePhase.stats.addUltra(energy);
+      S.activePhase.stats.addProfile(delta);
       var remain = Math.max(0, S.activePhase.endsAt - now);
       setStatus('フェーズ「' + S.activePhase.label + '」計測中… 残り ' + (remain / 1000).toFixed(1) + '秒');
       if (remain <= 0) finishPhase();
@@ -402,9 +456,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   /* ---------- phases ---------- */
   var PHASE_LABELS = {
     still: '1. 静止（手を離す）',
-    hover: '2. 手をかざす（スマホの上15cmで静止）',
-    move: '3. 手を動かす（上で左右にゆっくり）',
-    tap: '4. タップ（スマホの横の机を指で叩く）'
+    left: '2. 左（下辺の前方・左側に手をかざす）',
+    center: '3. 中央（下辺の前方・中央に手をかざす）',
+    right: '4. 右（下辺の前方・右側に手をかざす）',
+    near: '5. 近い（下辺から約10cm）',
+    far: '6. 遠い（下辺から約25cm）',
+    tap: '7. タップ（下辺の前方の机を叩く）'
   };
   function enablePhaseButtons(on) {
     var btns = document.querySelectorAll('button.phase');
@@ -425,6 +482,19 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ap = S.activePhase; if (!ap) return;
     var sum = ap.stats.summary(S.tapDet ? S.tapDet.phaseCount : 0, S.tapDet ? S.tapDet.phaseMax : 0);
     sum.durationMs = PHASE_MS;
+    var mean = ap.stats.meanProfile();
+    if (mean) {
+      var bc = binCm();
+      var peak = argMax(mean);
+      sum.peakDistanceCm = Math.round((MIN_BIN + peak) * bc * 10) / 10;
+      var ds = downsampleProfile(mean, 60);
+      var vals = [];
+      for (var i = 0; i < ds.values.length; i++) vals.push(Math.round(ds.values[i] * 100000) / 100000);
+      sum.profile = vals;
+      sum.profileBinCount = vals.length;
+      sum.profileStartCm = Math.round(MIN_BIN * bc * 10) / 10;
+      sum.profileStepCm = Math.round(ds.step * bc * 100) / 100;
+    }
     S.results[ap.key] = sum;
     S.activePhase = null;
     var btns = document.querySelectorAll('button.phase');
@@ -436,7 +506,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   function renderResults() {
-    var keys = ['still', 'hover', 'move', 'tap'];
+    var keys = ['still', 'left', 'center', 'right', 'near', 'far', 'tap'];
     for (var i = 0; i < keys.length; i++) {
       var r = S.results[keys[i]]; if (!r) continue;
       var row = document.querySelector('tr[data-row="' + keys[i] + '"]');
@@ -455,12 +525,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   function buildJson() {
     return {
       app: 'sonic-probe',
-      version: 1,
+      version: 2,
       createdAt: new Date().toISOString(),
       environment: {
         userAgent: navigator.userAgent,
         sampleRate: S.fs,
         chirp: { f0: S.f0, f1: S.f1, chirpMs: CHIRP_MS, periodMs: PERIOD_MS, txGain: TX_GAIN },
+        micInput: {
+          maxAbs: S.micMaxAbs,
+          clipRate: S.micN ? S.micClipN / S.micN : 0,
+          clipThreshold: 0.999,
+          samples: S.micN
+        },
         audioRequested: S.requestedConstraints,
         audioTrackSettings: S.trackSettings,
         motion: {
@@ -525,6 +601,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     drawProfile(); drawSeries();
     $('roUltra').textContent = S.curEnergy ? S.curEnergy.toFixed(4) : '-';
     $('roNoise').textContent = (S.noiseFloor === null) ? '-' : S.noiseFloor.toFixed(4);
+    $('roMicMax').textContent = S.micN ? S.micMaxAbs.toFixed(3) : '-';
+    $('roMicClip').textContent = S.micN ? (100 * S.micClipN / S.micN).toFixed(3) + '%' : '-';
     if (S.tapDet) {
       $('roTapEnv').textContent = S.tapDet.env.toFixed(3);
       $('roTapCount').textContent = S.tapDet.count;
