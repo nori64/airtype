@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>超音波センシング計測プローブ（3チャンネル）</title>
+<style>
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 12px; color: #111; background: #fafafa; }
+  h1 { font-size: 18px; margin: 4px 0 8px; }
+  h2 { font-size: 14px; margin: 14px 0 6px; }
+  .notes { background: #fff3cd; border: 1px solid #e0c96a; border-radius: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.5; }
+  button { font-size: 15px; padding: 10px 14px; margin: 4px 4px 4px 0; border-radius: 8px; border: 1px solid #888; background: #fff; }
+  button:disabled { opacity: 0.4; }
+  button.primary { background: #0a6cff; color: #fff; border-color: #0a6cff; }
+  button.phase { display: block; width: 100%; text-align: left; margin: 6px 0; }
+  button.phase.active { background: #ffe08a; }
+  #status { font-size: 14px; margin: 8px 0; font-weight: bold; }
+  .readout { font-size: 13px; line-height: 1.6; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 8px 10px; }
+  .readout b { display: inline-block; min-width: 5.5em; }
+  canvas { width: 100%; background: #111; border-radius: 6px; }
+  #profileCanvas { height: 150px; }
+  #seriesCanvas { height: 70px; }
+  table { border-collapse: collapse; font-size: 12px; width: 100%; background: #fff; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; text-align: right; }
+  th { background: #eee; }
+  td:first-child, th:first-child { text-align: left; }
+  pre { font-size: 10px; white-space: pre-wrap; word-break: break-all; background: #f0f0f0; padding: 8px; border-radius: 6px; max-height: 220px; overflow: auto; }
+  .small { font-size: 12px; color: #555; }
+</style>
+</head>
+<body>
+<h1>超音波センシング計測プローブ</h1>
+<div class="notes">
+  ・高い音がかすかに聞こえる場合があります<br>
+  ・イヤホンを外してスピーカーで使ってください<br>
+  ・スマホは机に画面を上にしてベタ置きしてください<br>
+  ・開始したら、背景取得が終わるまで手をスマホから離してください
+</div>
+
+<p><button id="startBtn" class="primary">開始（マイク・モーション許可）</button>
+<button id="bgBtn" disabled>背景を取り直す</button></p>
+<div id="status">未開始</div>
+
+<h2>チャンネル読み出し</h2>
+<div class="readout">
+  <div><b>超音波</b> モーションエネルギー現在値: <span id="roUltra">-</span> ／ ノイズフロア: <span id="roNoise">-</span></div>
+  <div><b>タップ音</b> エンベロープ現在値: <span id="roTapEnv">-</span> ／ 累計検出: <span id="roTapCount">0</span>回</div>
+  <div><b>振動</b> 現在値: <span id="roVib">-</span> m/s² ／ 実測間隔: <span id="roVibInt">-</span> ms</div>
+  <div><b>環境</b> サンプルレート: <span id="roFs">-</span> Hz ／ 適用された音声制約: <span id="roConstraints">-</span></div>
+</div>
+
+<h2>超音波エコー変化分プロファイル（横軸＝距離の目安 cm）</h2>
+<canvas id="profileCanvas" width="680" height="300"></canvas>
+<h2>モーションエネルギー時系列（直近6秒）</h2>
+<canvas id="seriesCanvas" width="680" height="140"></canvas>
+
+<h2>フェーズ計測（各5秒）</h2>
+<button class="phase" data-phase="still" disabled>1. 静止（手を離す）</button>
+<button class="phase" data-phase="hover" disabled>2. 手をかざす（スマホの上15cmで静止）</button>
+<button class="phase" data-phase="move" disabled>3. 手を動かす（上で左右にゆっくり）</button>
+<button class="phase" data-phase="tap" disabled>4. タップ（スマホの横の机を指で叩く）</button>
+
+<h2>フェーズ別集計</h2>
+<table>
+  <tr><th>フェーズ</th><th>超音波 平均</th><th>超音波 最大</th><th>タップ音 回数</th><th>タップ音 最大</th><th>振動 RMS</th><th>振動 最大</th></tr>
+  <tr data-row="still"><td>1. 静止</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+  <tr data-row="hover"><td>2. かざす</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+  <tr data-row="move"><td>3. 動かす</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+  <tr data-row="tap"><td>4. タップ</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+</table>
+
+<p><button id="copyBtn" disabled>結果JSONをコピー</button></p>
+<pre id="jsonOut">{}</pre>
+<p class="small">超音波は FMCW チャープ（約18→22kHz、50ms、周期100ms）の反射エコーを相関処理し、静止時の背景を差し引いた変化分を表示します。タップ音は可聴帯域（300Hz〜4kHz）のトランジェント、振動は加速度の高域成分を別チャンネルで同時計測します。</p>
+
+<script>
+'use strict';
+/* ============================================================
+   Pure DSP (browser-independent, Node-testable)
+   ============================================================ */
+var SPEED_OF_SOUND_CM = 34300; // cm/s
+
+function makeChirpPair(fs, f0, f1, durSec) {
+  var n = Math.round(fs * durSec);
+  var I = new Float32Array(n), Q = new Float32Array(n);
+  var T = n / fs, i, t, phase;
+  for (i = 0; i < n; i++) {
+    t = i / fs;
+    phase = 2 * Math.PI * (f0 * t + (f1 - f0) * t * t / (2 * T));
+    I[i] = Math.sin(phase);
+    Q[i] = Math.cos(phase);
+  }
+  var fade = Math.max(1, Math.round(fs * 0.001));
+  for (i = 0; i < fade; i++) {
+    var w = 0.5 - 0.5 * Math.cos(Math.PI * i / fade);
+    I[i] *= w; Q[i] *= w; I[n - 1 - i] *= w; Q[n - 1 - i] *= w;
+  }
+  var e = 0; for (i = 0; i < n; i++) e += I[i] * I[i];
+  return { i: I, q: Q, energy: e };
+}
+
+/* Cross-correlate rx segment with chirp template (I/Q magnitude).
+   rx: array-like, segment starts at rxStart. Lags: lagStart + k*stride. */
+function correlateProfile(rx, rxStart, tplI, tplQ, lagStart, lagCount, stride) {
+  stride = stride || 1;
+  var n = tplI.length, out = new Float32Array(lagCount), l, i, e = 0;
+  for (i = 0; i < n; i++) e += tplI[i] * tplI[i];
+  var norm = 1 / (e || 1);
+  for (l = 0; l < lagCount; l++) {
+    var off = rxStart + lagStart + l * stride, si = 0, sq = 0;
+    for (i = 0; i < n; i++) {
+      var s = rx[off + i];
+      si += s * tplI[i]; sq += s * tplQ[i];
+    }
+    out[l] = Math.sqrt(si * si + sq * sq) * norm;
+  }
+  return out;
+}
+
+/* Find the direct-path peak lag over one TX period (coarse step 4 + refine). */
+function findAnchor(rx, rxStart, tplI, tplQ, periodSamples) {
+  var step = 4;
+  var coarseN = Math.floor(periodSamples / step);
+  var coarse = correlateProfile(rx, rxStart, tplI, tplQ, 0, coarseN, step);
+  var bi = 0, i;
+  for (i = 1; i < coarse.length; i++) if (coarse[i] > coarse[bi]) bi = i;
+  var c = bi * step;
+  var from = Math.max(0, c - step), to = Math.min(periodSamples - 1, c + step);
+  var fine = correlateProfile(rx, rxStart, tplI, tplQ, from, to - from + 1, 1);
+  var fi = 0;
+  for (i = 1; i < fine.length; i++) if (fine[i] > fine[fi]) fi = i;
+  return from + fi;
+}
+
+function profileDeltaAbs(cur, bg) {
+  var out = new Float32Array(cur.length);
+  for (var i = 0; i < cur.length; i++) out[i] = Math.abs(cur[i] - bg[i]);
+  return out;
+}
+function sumAbs(arr) { var s = 0; for (var i = 0; i < arr.length; i++) s += Math.abs(arr[i]); return s; }
+
+/* RBJ biquad (lowpass / highpass) */
+function Biquad(type, fs, f, Q) {
+  var w = 2 * Math.PI * f / fs, cw = Math.cos(w), sw = Math.sin(w), alpha = sw / (2 * Q);
+  var b0, b1, b2, a0, a1, a2;
+  if (type === 'lowpass') { b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = (1 - cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; }
+  else { b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; }
+  this.b0 = b0 / a0; this.b1 = b1 / a0; this.b2 = b2 / a0; this.a1 = a1 / a0; this.a2 = a2 / a0;
+  this.x1 = 0; this.x2 = 0; this.y1 = 0; this.y2 = 0;
+}
+Biquad.prototype.process = function (x) {
+  var y = this.b0 * x + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2;
+  this.x2 = this.x1; this.x1 = x; this.y2 = this.y1; this.y1 = y;
+  return y;
+};
+
+/* Tap-sound channel: band 300Hz-4kHz envelope + transient detection.
+   4th-order lowpass keeps the 18-22kHz chirp out of this channel. */
+function TapDetector(fs) {
+  this.fs = fs;
+  this.hp = new Biquad('highpass', fs, 300, 0.7071);
+  this.lp1 = new Biquad('lowpass', fs, 4000, 0.7071);
+  this.lp2 = new Biquad('lowpass', fs, 4000, 0.7071);
+  this.env = 0;
+  this.relAlpha = 1 - Math.exp(-1 / (0.03 * fs)); // ~30ms release
+  this.noise = 0.002;
+  this.sampleIdx = 0;
+  this.lastEventIdx = -1e12;
+  this.refractory = Math.round(fs * 0.08);
+  this.armed = true;
+  this.count = 0;
+  this.phaseCount = 0;
+  this.phaseMax = 0;
+}
+TapDetector.prototype.resetPhase = function () { this.phaseCount = 0; this.phaseMax = 0; };
+TapDetector.prototype.threshold = function () { return Math.max(0.015, this.noise * 6); };
+TapDetector.prototype.process = function (x) {
+  var v = this.hp.process(x);
+  v = this.lp1.process(v);
+  v = this.lp2.process(v);
+  var a = Math.abs(v);
+  if (a > this.env) this.env = a; else this.env += (a - this.env) * this.relAlpha;
+  if (this.env > this.phaseMax) this.phaseMax = this.env;
+  var thr = this.threshold();
+  if (this.armed && this.env > thr && (this.sampleIdx - this.lastEventIdx) > this.refractory) {
+    this.count++; this.phaseCount++;
+    this.lastEventIdx = this.sampleIdx;
+    this.armed = false;
+  }
+  if (this.env < thr * 0.6) this.armed = true;
+  if (this.env < thr) this.noise += (this.env - this.noise) * 0.0005;
+  this.sampleIdx++;
+  return this.env;
+};
+TapDetector.prototype.processBlock = function (buf) {
+  for (var i = 0; i < buf.length; i++) this.process(buf[i]);
+  return this.env;
+};
+
+/* Vibration channel: high-pass magnitude of acceleration.
+   mode 'accel': use acceleration directly. mode 'gravity': subtract slow EMA baseline. */
+function VibProcessor(mode) {
+  this.mode = mode;
+  this.bx = 0; this.by = 0; this.bz = 0; this.init = false;
+  this.lastT = null; this.intervalSum = 0; this.intervalN = 0;
+  this.current = 0;
+}
+VibProcessor.prototype.process = function (x, y, z, tMs) {
+  if (this.lastT !== null) {
+    var d = tMs - this.lastT;
+    if (d > 0 && d < 1000) { this.intervalSum += d; this.intervalN++; }
+  }
+  this.lastT = tMs;
+  var mag;
+  if (this.mode === 'accel') {
+    mag = Math.sqrt(x * x + y * y + z * z);
+  } else {
+    if (!this.init) { this.bx = x; this.by = y; this.bz = z; this.init = true; }
+    var a = 0.03;
+    this.bx += (x - this.bx) * a; this.by += (y - this.by) * a; this.bz += (z - this.bz) * a;
+    var dx = x - this.bx, dy = y - this.by, dz = z - this.bz;
+    mag = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+  this.current = mag;
+  return mag;
+};
+VibProcessor.prototype.meanIntervalMs = function () {
+  return this.intervalN ? this.intervalSum / this.intervalN : null;
+};
+
+/* Per-phase aggregation (tap fields are read from TapDetector at phase end). */
+function PhaseStats() { this.reset(); }
+PhaseStats.prototype.reset = function () {
+  this.uSum = 0; this.uMax = 0; this.uN = 0;
+  this.vSumSq = 0; this.vMax = 0; this.vN = 0;
+};
+PhaseStats.prototype.addUltra = function (e) { this.uSum += e; if (e > this.uMax) this.uMax = e; this.uN++; };
+PhaseStats.prototype.addVib = function (m) { this.vSumSq += m * m; if (m > this.vMax) this.vMax = m; this.vN++; };
+PhaseStats.prototype.summary = function (tapCount, tapMax) {
+  return {
+    ultraMean: this.uN ? this.uSum / this.uN : 0,
+    ultraMax: this.uMax,
+    ultraSamples: this.uN,
+    tapCount: tapCount,
+    tapMax: tapMax,
+    vibRms: this.vN ? Math.sqrt(this.vSumSq / this.vN) : 0,
+    vibMax: this.vMax,
+    vibSamples: this.vN
+  };
+};
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    SPEED_OF_SOUND_CM: SPEED_OF_SOUND_CM,
+    makeChirpPair: makeChirpPair,
+    correlateProfile: correlateProfile,
+    findAnchor: findAnchor,
+    profileDeltaAbs: profileDeltaAbs,
+    sumAbs: sumAbs,
+    Biquad: Biquad,
+    TapDetector: TapDetector,
+    VibProcessor: VibProcessor,
+    PhaseStats: PhaseStats
+  };
+}
+
+/* ============================================================
+   Browser wiring (iOS Safari)
+   ============================================================ */
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var startBtn = $('startBtn'), bgBtn = $('bgBtn'), copyBtn = $('copyBtn'), statusEl = $('status');
+
+  var CHIRP_MS = 50, PERIOD_MS = 100, TX_GAIN = 0.5;
+  var MIN_BIN = 10, PROFILE_BINS = 290; // ~3.6cm .. ~107cm at 48kHz
+  var PHASE_MS = 5000;
+
+  var S = {
+    running: false, fs: 48000,
+    f0: 18000, f1: 22000,
+    chirp: null, chirpN: 0, periodN: 0, segLen: 0,
+    ctx: null, micStream: null, trackSettings: null, requestedConstraints: null,
+    ring: null, ringLen: 0, writeAbs: 0,
+    anchor: null, lastAnchorCheck: 0,
+    state: 'idle', // settle -> bg -> noise -> ready
+    stateT0: 0, bgSum: null, bgN: 0, bg: null,
+    noiseVals: [], noiseFloor: null,
+    tapDet: null,
+    vib: null, vibMode: null, motionPermission: 'unknown', motionAvailable: false,
+    curEnergy: 0, curDelta: null,
+    series: [], // {t, e}
+    activePhase: null, // {key, stats, endsAt}
+    results: {},
+    startedAt: null
+  };
+
+  function setStatus(s) { statusEl.textContent = s; }
+
+  function binCm() { return SPEED_OF_SOUND_CM / (2 * S.fs); }
+  function samplesForCm(cm) { return cm * 2 * S.fs / SPEED_OF_SOUND_CM; }
+
+  /* ---------- audio ---------- */
+  function startTx() {
+    var periodBuf = S.ctx.createBuffer(1, S.periodN, S.fs);
+    var d = periodBuf.getChannelData(0);
+    for (var i = 0; i < S.chirpN; i++) d[i] = S.chirp.i[i];
+    var src = S.ctx.createBufferSource();
+    src.buffer = periodBuf; src.loop = true;
+    var g = S.ctx.createGain(); g.gain.value = TX_GAIN;
+    src.connect(g); g.connect(S.ctx.destination);
+    src.start();
+  }
+
+  function onAudioProcess(e) {
+    var input = e.inputBuffer.getChannelData(0);
+    var ring = S.ring, rl = S.ringLen;
+    for (var i = 0; i < input.length; i++) {
+      ring[S.writeAbs % rl] = input[i];
+      S.writeAbs++;
+    }
+    if (S.tapDet) S.tapDet.processBlock(input);
+  }
+
+  function copySegment(segStartAbs) {
+    var seg = new Float32Array(S.segLen);
+    var ring = S.ring, rl = S.ringLen;
+    for (var i = 0; i < S.segLen; i++) seg[i] = ring[(segStartAbs + i) % rl];
+    return seg;
+  }
+
+  function latestSegment() {
+    if (S.writeAbs < S.segLen) return null;
+    var k = Math.floor((S.writeAbs - S.segLen) / S.periodN);
+    return copySegment(k * S.periodN);
+  }
+
+  function processTick() {
+    if (!S.running) return;
+    var seg = latestSegment();
+    if (!seg) return;
+    var now = performance.now();
+
+    if (S.anchor === null) {
+      S.anchor = findAnchor(seg, 0, S.chirp.i, S.chirp.q, S.periodN);
+      S.lastAnchorCheck = now;
+    } else if (now - S.lastAnchorCheck > 3000) {
+      // track slow drift of the direct-path peak in a small window
+      var from = Math.max(0, S.anchor - 30);
+      var win = correlateProfile(seg, 0, S.chirp.i, S.chirp.q, from, 61, 1);
+      var bi = 0; for (var i = 1; i < win.length; i++) if (win[i] > win[bi]) bi = i;
+      if (Math.abs(from + bi - S.anchor) >= 2) S.anchor = from + bi;
+      S.lastAnchorCheck = now;
+    }
+
+    var prof = correlateProfile(seg, 0, S.chirp.i, S.chirp.q, S.anchor + MIN_BIN, PROFILE_BINS, 1);
+
+    if (S.state === 'bg') {
+      if (!S.bgSum) { S.bgSum = new Float32Array(PROFILE_BINS); S.bgN = 0; }
+      for (var j = 0; j < PROFILE_BINS; j++) S.bgSum[j] += prof[j];
+      S.bgN++;
+      setStatus('背景取得中… そのまま手を離してください (' + S.bgN + '/12)');
+      if (S.bgN >= 12) {
+        S.bg = new Float32Array(PROFILE_BINS);
+        for (var k = 0; k < PROFILE_BINS; k++) S.bg[k] = S.bgSum[k] / S.bgN;
+        S.bgSum = null; S.noiseVals = [];
+        S.state = 'noise'; S.stateT0 = now;
+        setStatus('ノイズフロア計測中… そのまま手を離してください');
+      }
+      return;
+    }
+    if (!S.bg) return;
+
+    var delta = profileDeltaAbs(prof, S.bg);
+    var energy = sumAbs(delta);
+    S.curDelta = delta; S.curEnergy = energy;
+    S.series.push({ t: now, e: energy });
+    while (S.series.length && now - S.series[0].t > 8000) S.series.shift();
+
+    if (S.state === 'noise') {
+      S.noiseVals.push(energy);
+      if (now - S.stateT0 >= 1000) {
+        var s = 0; for (var m = 0; m < S.noiseVals.length; m++) s += S.noiseVals[m];
+        S.noiseFloor = S.noiseVals.length ? s / S.noiseVals.length : 0;
+        S.state = 'ready';
+        setStatus('準備完了。フェーズボタンを押して計測してください');
+        enablePhaseButtons(true);
+        copyBtn.disabled = false;
+        updateJson();
+      }
+      return;
+    }
+
+    if (S.activePhase) {
+      S.activePhase.stats.addUltra(energy);
+      var remain = Math.max(0, S.activePhase.endsAt - now);
+      setStatus('フェーズ「' + S.activePhase.label + '」計測中… 残り ' + (remain / 1000).toFixed(1) + '秒');
+      if (remain <= 0) finishPhase();
+    }
+  }
+
+  /* ---------- phases ---------- */
+  var PHASE_LABELS = {
+    still: '1. 静止（手を離す）',
+    hover: '2. 手をかざす（スマホの上15cmで静止）',
+    move: '3. 手を動かす（上で左右にゆっくり）',
+    tap: '4. タップ（スマホの横の机を指で叩く）'
+  };
+  function enablePhaseButtons(on) {
+    var btns = document.querySelectorAll('button.phase');
+    for (var i = 0; i < btns.length; i++) btns[i].disabled = !on || !!S.activePhase;
+  }
+  function startPhase(key) {
+    if (S.state !== 'ready' || S.activePhase) return;
+    if (S.tapDet) S.tapDet.resetPhase();
+    S.activePhase = { key: key, label: PHASE_LABELS[key], stats: new PhaseStats(), endsAt: performance.now() + PHASE_MS };
+    var btns = document.querySelectorAll('button.phase');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].disabled = true;
+      if (btns[i].getAttribute('data-phase') === key) btns[i].classList.add('active');
+    }
+    setStatus('フェーズ「' + PHASE_LABELS[key] + '」計測中… 残り 5.0秒');
+  }
+  function finishPhase() {
+    var ap = S.activePhase; if (!ap) return;
+    var sum = ap.stats.summary(S.tapDet ? S.tapDet.phaseCount : 0, S.tapDet ? S.tapDet.phaseMax : 0);
+    sum.durationMs = PHASE_MS;
+    S.results[ap.key] = sum;
+    S.activePhase = null;
+    var btns = document.querySelectorAll('button.phase');
+    for (var i = 0; i < btns.length; i++) btns[i].classList.remove('active');
+    enablePhaseButtons(true);
+    setStatus('フェーズ「' + ap.label + '」完了');
+    renderResults();
+    updateJson();
+  }
+
+  function renderResults() {
+    var keys = ['still', 'hover', 'move', 'tap'];
+    for (var i = 0; i < keys.length; i++) {
+      var r = S.results[keys[i]]; if (!r) continue;
+      var row = document.querySelector('tr[data-row="' + keys[i] + '"]');
+      if (!row) continue;
+      var c = row.children;
+      c[1].textContent = r.ultraMean.toFixed(4);
+      c[2].textContent = r.ultraMax.toFixed(4);
+      c[3].textContent = r.tapCount;
+      c[4].textContent = r.tapMax.toFixed(3);
+      c[5].textContent = r.vibRms.toFixed(3);
+      c[6].textContent = r.vibMax.toFixed(3);
+    }
+  }
+
+  /* ---------- JSON ---------- */
+  function buildJson() {
+    return {
+      app: 'sonic-probe',
+      version: 1,
+      createdAt: new Date().toISOString(),
+      environment: {
+        userAgent: navigator.userAgent,
+        sampleRate: S.fs,
+        chirp: { f0: S.f0, f1: S.f1, chirpMs: CHIRP_MS, periodMs: PERIOD_MS, txGain: TX_GAIN },
+        audioRequested: S.requestedConstraints,
+        audioTrackSettings: S.trackSettings,
+        motion: {
+          available: S.motionAvailable,
+          permission: S.motionPermission,
+          mode: S.vibMode,
+          measuredIntervalMs: S.vib ? S.vib.meanIntervalMs() : null
+        }
+      },
+      anchorLagSamples: S.anchor,
+      binCm: binCm(),
+      noiseFloor: S.noiseFloor,
+      phases: S.results
+    };
+  }
+  function updateJson() { $('jsonOut').textContent = JSON.stringify(buildJson(), null, 2); }
+
+  /* ---------- drawing ---------- */
+  function drawProfile() {
+    var cv = $('profileCanvas'), ctx = cv.getContext('2d');
+    var W = cv.width, H = cv.height;
+    ctx.fillStyle = '#111'; ctx.fillRect(0, 0, W, H);
+    if (!S.curDelta) return;
+    var delta = S.curDelta, max = 0.02, i;
+    for (i = 0; i < delta.length; i++) if (delta[i] > max) max = delta[i];
+    var bw = W / delta.length;
+    ctx.fillStyle = '#4ade80';
+    for (i = 0; i < delta.length; i++) {
+      var h = (delta[i] / max) * (H - 22);
+      ctx.fillRect(i * bw, H - 18 - h, Math.max(1, bw - 0.5), h);
+    }
+    ctx.fillStyle = '#aaa'; ctx.font = '20px sans-serif';
+    var ticks = [0, 25, 50, 75, 100];
+    for (i = 0; i < ticks.length; i++) {
+      var x = ((samplesForCm(ticks[i]) - MIN_BIN) / PROFILE_BINS) * W;
+      if (x < 0 || x > W - 30) continue;
+      ctx.fillText(ticks[i] + (ticks[i] === 100 ? 'cm' : ''), x, H - 2);
+    }
+  }
+  function drawSeries() {
+    var cv = $('seriesCanvas'), ctx = cv.getContext('2d');
+    var W = cv.width, H = cv.height;
+    ctx.fillStyle = '#111'; ctx.fillRect(0, 0, W, H);
+    if (S.series.length < 2) return;
+    var now = S.series[S.series.length - 1].t, max = (S.noiseFloor || 0) * 3, i;
+    for (i = 0; i < S.series.length; i++) if (S.series[i].e > max) max = S.series[i].e;
+    if (max <= 0) max = 1;
+    ctx.strokeStyle = '#facc15'; ctx.lineWidth = 2; ctx.beginPath();
+    for (i = 0; i < S.series.length; i++) {
+      var x = W - ((now - S.series[i].t) / 6000) * W;
+      var y = H - 4 - (S.series[i].e / max) * (H - 10);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    if (S.noiseFloor !== null) {
+      var ny = H - 4 - (S.noiseFloor / max) * (H - 10);
+      ctx.strokeStyle = '#666'; ctx.lineWidth = 1; ctx.beginPath();
+      ctx.moveTo(0, ny); ctx.lineTo(W, ny); ctx.stroke();
+    }
+  }
+  function drawLoop() {
+    drawProfile(); drawSeries();
+    $('roUltra').textContent = S.curEnergy ? S.curEnergy.toFixed(4) : '-';
+    $('roNoise').textContent = (S.noiseFloor === null) ? '-' : S.noiseFloor.toFixed(4);
+    if (S.tapDet) {
+      $('roTapEnv').textContent = S.tapDet.env.toFixed(3);
+      $('roTapCount').textContent = S.tapDet.count;
+    }
+    if (S.vib) {
+      $('roVib').textContent = S.vib.current.toFixed(3);
+      var iv = S.vib.meanIntervalMs();
+      $('roVibInt').textContent = iv ? iv.toFixed(1) : '-';
+    }
+    if (S.running) requestAnimationFrame(drawLoop);
+  }
+
+  /* ---------- motion ---------- */
+  function onMotion(e) {
+    var a = e.acceleration, g = e.accelerationIncludingGravity;
+    var src = null, mode = null;
+    if (a && a.x !== null && a.y !== null && a.z !== null) { src = a; mode = 'accel'; }
+    else if (g && g.x !== null) { src = g; mode = 'gravity'; }
+    if (!src) return;
+    S.motionAvailable = true;
+    if (!S.vib || S.vibMode !== mode) { S.vib = new VibProcessor(mode); S.vibMode = mode; }
+    var mag = S.vib.process(src.x || 0, src.y || 0, src.z || 0, performance.now());
+    if (S.activePhase) S.activePhase.stats.addVib(mag);
+  }
+
+  /* ---------- start ---------- */
+  function start() {
+    startBtn.disabled = true;
+    setStatus('許可を待っています…');
+    var motionPromise = Promise.resolve();
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      motionPromise = DeviceMotionEvent.requestPermission().then(function (r) {
+        S.motionPermission = r;
+      }).catch(function (err) { S.motionPermission = 'error: ' + err.message; });
+    } else {
+      S.motionPermission = 'not-required';
+    }
+    window.addEventListener('devicemotion', onMotion);
+
+    motionPromise.then(function () {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      S.ctx = new AC();
+      S.fs = S.ctx.sampleRate;
+      S.f1 = Math.min(22000, S.fs * 0.46);
+      S.f0 = Math.min(18000, S.fs * 0.40);
+      S.chirp = makeChirpPair(S.fs, S.f0, S.f1, CHIRP_MS / 1000);
+      S.chirpN = S.chirp.i.length;
+      S.periodN = Math.round(S.fs * PERIOD_MS / 1000);
+      S.segLen = S.periodN + S.chirpN + 320;
+      S.ringLen = S.fs * 4;
+      S.ring = new Float32Array(S.ringLen);
+      S.tapDet = new TapDetector(S.fs);
+      $('roFs').textContent = S.fs;
+
+      S.requestedConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+      return navigator.mediaDevices.getUserMedia({ audio: S.requestedConstraints, video: false });
+    }).then(function (stream) {
+      S.micStream = stream;
+      var track = stream.getAudioTracks()[0];
+      if (track && track.getSettings) {
+        S.trackSettings = track.getSettings();
+        var ts = S.trackSettings;
+        $('roConstraints').textContent =
+          'echoCancellation=' + ts.echoCancellation +
+          ', noiseSuppression=' + ts.noiseSuppression +
+          ', autoGainControl=' + ts.autoGainControl +
+          (ts.sampleRate ? ', trackSampleRate=' + ts.sampleRate : '');
+      }
+      var mic = S.ctx.createMediaStreamSource(stream);
+      var proc = S.ctx.createScriptProcessor(4096, 1, 1);
+      proc.onaudioprocess = onAudioProcess;
+      var mute = S.ctx.createGain(); mute.gain.value = 0;
+      mic.connect(proc); proc.connect(mute); mute.connect(S.ctx.destination);
+      if (S.ctx.state === 'suspended') S.ctx.resume();
+      startTx();
+      S.running = true;
+      S.startedAt = new Date();
+      S.state = 'settle'; S.stateT0 = performance.now();
+      setStatus('開始しました。手をスマホから離してください（背景取得の準備中）');
+      bgBtn.disabled = false;
+      setInterval(function () {
+        if (S.state === 'settle' && performance.now() - S.stateT0 > 600) {
+          S.state = 'bg'; S.bgSum = null;
+        }
+        processTick();
+      }, 70);
+      requestAnimationFrame(drawLoop);
+      updateJson();
+    }).catch(function (err) {
+      setStatus('開始に失敗しました: ' + err.name + ' ' + err.message + '（https で開いているか、マイク許可を確認してください）');
+      startBtn.disabled = false;
+    });
+  }
+
+  startBtn.addEventListener('click', start);
+  bgBtn.addEventListener('click', function () {
+    if (!S.running) return;
+    S.results = {}; renderResultsReset();
+    S.state = 'settle'; S.stateT0 = performance.now();
+    S.bg = null; S.noiseFloor = null; S.activePhase = null;
+    enablePhaseButtons(false); copyBtn.disabled = true;
+    setStatus('背景を取り直します。手をスマホから離してください');
+  });
+  function renderResultsReset() {
+    var rows = document.querySelectorAll('tr[data-row]');
+    for (var i = 0; i < rows.length; i++) {
+      var c = rows[i].children;
+      for (var j = 1; j < c.length; j++) c[j].textContent = '-';
+    }
+  }
+  var phaseBtns = document.querySelectorAll('button.phase');
+  for (var i = 0; i < phaseBtns.length; i++) {
+    phaseBtns[i].addEventListener('click', function () { startPhase(this.getAttribute('data-phase')); });
+  }
+  copyBtn.addEventListener('click', function () {
+    var text = JSON.stringify(buildJson(), null, 2);
+    $('jsonOut').textContent = text;
+    function done() { setStatus('結果JSONをコピーしました'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  });
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+})();
+}
+</script>
+</body>
+</html>
