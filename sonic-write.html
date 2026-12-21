@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>机の上で指で文字を書く入力 計測ページ sonic-write（write-probe-1）</title>
+<style>
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 12px; color: #111; background: #fafafa; }
+  h1 { font-size: 18px; margin: 4px 0 8px; }
+  h2 { font-size: 14px; margin: 14px 0 6px; }
+  .notes { background: #fff3cd; border: 1px solid #e0c96a; border-radius: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.5; }
+  button { font-size: 15px; padding: 10px 14px; margin: 4px 4px 4px 0; border-radius: 8px; border: 1px solid #888; background: #fff; }
+  button:disabled { opacity: 0.4; }
+  button.primary { background: #0a6cff; color: #fff; border-color: #0a6cff; }
+  button.danger { background: #c02727; color: #fff; border-color: #c02727; }
+  #status { font-size: 14px; margin: 8px 0; font-weight: bold; }
+  .readout { font-size: 13px; line-height: 1.6; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 8px 10px; }
+  .readout b { display: inline-block; min-width: 5.5em; }
+  canvas { width: 100%; background: #111; border-radius: 6px; }
+  #profileCanvas { height: 150px; }
+  #targetChar { font-size: 110px; font-weight: bold; text-align: center; padding: 10px 0; background: #fff; border: 2px solid #0a6cff; border-radius: 12px; margin: 8px 0; min-height: 140px; line-height: 1.2; }
+  #progress { font-size: 15px; font-weight: bold; text-align: center; margin: 6px 0; }
+  #labelCounts { font-size: 12px; color: #555; text-align: center; }
+  #lastTrialInfo { font-size: 13px; text-align: center; min-height: 20px; margin: 4px 0; }
+  #trialLog { font-size: 11px; color: #444; background: #f0f0f0; border-radius: 6px; padding: 6px 8px; max-height: 140px; overflow: auto; white-space: pre-wrap; }
+  .warn { color: #c02727; font-weight: bold; font-size: 14px; margin: 4px 0; min-height: 0; }
+  pre { font-size: 10px; white-space: pre-wrap; word-break: break-all; background: #f0f0f0; padding: 8px; border-radius: 6px; max-height: 160px; overflow: auto; }
+  .small { font-size: 12px; color: #555; }
+  .center { text-align: center; }
+</style>
+</head>
+<body>
+<h1>机の上で指で文字を書く入力 — 計測ページ</h1>
+<div class="notes">
+  ・配置A（ベタ置き）専用です。スマホは机に画面を上にしてベタ置きし、充電口のある下辺を自分の方に向けてください<br>
+  ・書く場所は、スマホの下辺の前方の机の上、約15cm以内の範囲です。指先（人差し指）を机に軽く触れたまま、5cm角くらいの大きさで書いてください<br>
+  ・高い音がかすかに聞こえる場合があります。イヤホンを外してスピーカーで使ってください<br>
+  ・開始したら、背景取得が終わるまで手をスマホから離してください<br>
+  ・対象は「あ い う え お か き く け こ」の10文字 × 8回 ＝ 80試行です（順序はランダム）。出題は画面表示のみです（読み上げはありません）<br>
+  ・「書き始める」を押してから机の上で指で文字を書き、「書き終わり」を押してください（最大6秒で自動終了します）
+</div>
+
+<p><button id="startBtn" class="primary">開始（マイク・モーション許可）</button>
+<button id="bgBtn" disabled>背景を取り直す（試行記録もリセット）</button></p>
+<div id="status">未開始</div>
+<div id="audioWarn" class="warn"></div>
+
+<h2>チャンネル読み出し</h2>
+<div class="readout">
+  <div><b>超音波</b> モーションエネルギー現在値: <span id="roUltra">-</span> ／ ノイズフロア: <span id="roNoise">-</span></div>
+  <div><b>振動</b> 現在値: <span id="roVib">-</span> m/s² ／ 実測間隔: <span id="roVibInt">-</span> ms</div>
+  <div><b>マイク入力</b> 最大振幅: <span id="roMicMax">-</span> ／ クリップ率: <span id="roMicClip">-</span>（1.0に近い最大振幅と高いクリップ率は飽和のサイン）</div>
+  <div><b>環境</b> サンプルレート: <span id="roFs">-</span> Hz ／ 適用された音声制約: <span id="roConstraints">-</span></div>
+</div>
+
+<h2>超音波エコー変化分プロファイル（横軸＝距離の目安 cm）</h2>
+<canvas id="profileCanvas" width="680" height="300"></canvas>
+
+<h2>試行</h2>
+<div id="progress">記録 0 / 80</div>
+<div id="labelCounts"></div>
+<div id="targetChar">−</div>
+<p class="center">
+<button id="recBtn" class="primary" disabled>書き始める</button>
+<button id="stopRecBtn" class="danger" disabled>書き終わり</button>
+<button id="skipBtn" disabled>スキップ（記録しない）</button>
+<button id="redoBtn" disabled>直前の試行をやり直す</button>
+</p>
+<div id="lastTrialInfo"></div>
+<div id="trialLog"></div>
+
+<p><button id="copyBtn" disabled>結果JSONをコピー</button>
+<button id="dlBtn" disabled>結果JSONをダウンロード</button></p>
+<pre id="jsonOut">{}</pre>
+<p class="small">記録チャンネルは3つです。(1) 超音波：FMCW チャープ（約18→22kHz、50ms、周期100ms、送信ゲイン0.9）の反射エコーを相関処理し、背景差分プロファイル（58ビン）を100msごとに記録。(2) 摩擦音：マイク入力から摩擦音の帯域（2kHz〜8kHz）だけを通し、RMS包絡を10ms刻みで記録（生音声は保存しません。18kHz以上のチャープ帯域は摩擦音に混ざらないよう落としています）。(3) IMU：DeviceMotion の加速度・角速度をイベントの刻みで記録。3チャンネルは試行開始時刻を基準に同期しています。分類・判定はこのページでは行わず、解析はオフラインで行います。音声入力が止まった場合は自動で取り直しを試みます。version: write-probe-1</p>
+
+<script>
+'use strict';
+/* ============================================================
+   Pure DSP (browser-independent, Node-testable)
+   ============================================================ */
+var SPEED_OF_SOUND_CM = 34300; // cm/s
+
+function makeChirpPair(fs, f0, f1, durSec) {
+  var n = Math.round(fs * durSec);
+  var I = new Float32Array(n), Q = new Float32Array(n);
+  var T = n / fs, i, t, phase;
+  for (i = 0; i < n; i++) {
+    t = i / fs;
+    phase = 2 * Math.PI * (f0 * t + (f1 - f0) * t * t / (2 * T));
+    I[i] = Math.sin(phase);
+    Q[i] = Math.cos(phase);
+  }
+  var fade = Math.max(1, Math.round(fs * 0.001));
+  for (i = 0; i < fade; i++) {
+    var w = 0.5 - 0.5 * Math.cos(Math.PI * i / fade);
+    I[i] *= w; Q[i] *= w; I[n - 1 - i] *= w; Q[n - 1 - i] *= w;
+  }
+  var e = 0; for (i = 0; i < n; i++) e += I[i] * I[i];
+  return { i: I, q: Q, energy: e };
+}
+
+/* Cross-correlate rx segment with chirp template (I/Q magnitude).
+   rx: array-like, segment starts at rxStart. Lags: lagStart + k*stride. */
+function correlateProfile(rx, rxStart, tplI, tplQ, lagStart, lagCount, stride) {
+  stride = stride || 1;
+  var n = tplI.length, out = new Float32Array(lagCount), l, i, e = 0;
+  for (i = 0; i < n; i++) e += tplI[i] * tplI[i];
+  var norm = 1 / (e || 1);
+  for (l = 0; l < lagCount; l++) {
+    var off = rxStart + lagStart + l * stride, si = 0, sq = 0;
+    for (i = 0; i < n; i++) {
+      var s = rx[off + i];
+      si += s * tplI[i]; sq += s * tplQ[i];
+    }
+    out[l] = Math.sqrt(si * si + sq * sq) * norm;
+  }
+  return out;
+}
+
+/* Find the direct-path peak lag over one TX period (coarse step 4 + refine). */
+function findAnchor(rx, rxStart, tplI, tplQ, periodSamples) {
+  var step = 4;
+  var coarseN = Math.floor(periodSamples / step);
+  var coarse = correlateProfile(rx, rxStart, tplI, tplQ, 0, coarseN, step);
+  var bi = 0, i;
+  for (i = 1; i < coarse.length; i++) if (coarse[i] > coarse[bi]) bi = i;
+  var c = bi * step;
+  var from = Math.max(0, c - step), to = Math.min(periodSamples - 1, c + step);
+  var fine = correlateProfile(rx, rxStart, tplI, tplQ, from, to - from + 1, 1);
+  var fi = 0;
+  for (i = 1; i < fine.length; i++) if (fine[i] > fine[fi]) fi = i;
+  return from + fi;
+}
+
+function profileDeltaAbs(cur, bg) {
+  var out = new Float32Array(cur.length);
+  for (var i = 0; i < cur.length; i++) out[i] = Math.abs(cur[i] - bg[i]);
+  return out;
+}
+function sumAbs(arr) { var s = 0; for (var i = 0; i < arr.length; i++) s += Math.abs(arr[i]); return s; }
+/* Downsample a profile to at most maxBins values by block-averaging.
+   Returns {values: Float32Array, step: source bins per output bin}. */
+function downsampleProfile(profile, maxBins) {
+  var len = profile.length;
+  if (len <= maxBins) {
+    var copy = new Float32Array(len);
+    for (var i = 0; i < len; i++) copy[i] = profile[i];
+    return { values: copy, step: 1 };
+  }
+  var step = Math.ceil(len / maxBins);
+  var n = Math.ceil(len / step);
+  var out = new Float32Array(n);
+  for (var k = 0; k < n; k++) {
+    var from = k * step, to = Math.min(len, from + step), s = 0;
+    for (var j = from; j < to; j++) s += profile[j];
+    out[k] = s / (to - from);
+  }
+  return { values: out, step: step };
+}
+
+/* RBJ biquad. type 'lowpass' or 'highpass'. Used by the friction
+   channel: high-pass 2kHz to reject desk rumble / handling noise,
+   then two cascaded low-pass sections at 8kHz so the 18-22kHz
+   transmitted chirp does not dominate the friction envelope. */
+function Biquad(type, fs, f, Q) {
+  var w = 2 * Math.PI * f / fs, cw = Math.cos(w), sw = Math.sin(w), alpha = sw / (2 * Q);
+  var b0, b1, b2, a0, a1, a2;
+  if (type === 'lowpass') { b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = (1 - cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; }
+  else { b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; }
+  this.b0 = b0 / a0; this.b1 = b1 / a0; this.b2 = b2 / a0; this.a1 = a1 / a0; this.a2 = a2 / a0;
+  this.x1 = 0; this.x2 = 0; this.y1 = 0; this.y2 = 0;
+}
+Biquad.prototype.process = function (x) {
+  var y = this.b0 * x + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2;
+  this.x2 = this.x1; this.x1 = x; this.y2 = this.y1; this.y1 = y;
+  return y;
+};
+
+/* Vibration readout helper (display only): high-pass magnitude of
+   acceleration. mode 'accel': use acceleration directly. mode
+   'gravity': subtract slow EMA baseline. */
+function VibProcessor(mode) {
+  this.mode = mode;
+  this.bx = 0; this.by = 0; this.bz = 0; this.init = false;
+  this.lastT = null; this.intervalSum = 0; this.intervalN = 0;
+  this.current = 0;
+}
+VibProcessor.prototype.process = function (x, y, z, tMs) {
+  if (this.lastT !== null) {
+    var d = tMs - this.lastT;
+    if (d > 0 && d < 1000) { this.intervalSum += d; this.intervalN++; }
+  }
+  this.lastT = tMs;
+  var mag;
+  if (this.mode === 'accel') {
+    mag = Math.sqrt(x * x + y * y + z * z);
+  } else {
+    if (!this.init) { this.bx = x; this.by = y; this.bz = z; this.init = true; }
+    var a = 0.03;
+    this.bx += (x - this.bx) * a; this.by += (y - this.by) * a; this.bz += (z - this.bz) * a;
+    var dx = x - this.bx, dy = y - this.by, dz = z - this.bz;
+    mag = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+  this.current = mag;
+  return mag;
+};
+VibProcessor.prototype.meanIntervalMs = function () {
+  return this.intervalN ? this.intervalSum / this.intervalN : null;
+};
+
+/* Frame gate (pure, Node-testable): decides whether a period-aligned
+   segment start (absolute sample position) is a NEW frame. Polling the
+   ring buffer faster than the chirp period returns the same segment
+   repeatedly; a stalled audio input returns it forever. Only new frames
+   get a sequence number, so a frozen input can no longer silently fill
+   a recording with copies of one frame. */
+function FrameGate() {
+  this.lastStartAbs = null;
+  this.seq = 0;
+}
+FrameGate.prototype.offer = function (startAbs) {
+  if (this.lastStartAbs !== null && startAbs === this.lastStartAbs) return 0;
+  this.lastStartAbs = startAbs;
+  this.seq++;
+  return this.seq;
+};
+/* Balanced trial sequence: counts per label, Fisher-Yates shuffled.
+   rand: function returning [0,1). */
+function makeLabelSequence(labels, perLabel, rand) {
+  var seq = [], i, k;
+  for (i = 0; i < labels.length; i++)
+    for (k = 0; k < perLabel; k++) seq.push(labels[i]);
+  for (var j = seq.length - 1; j > 0; j--) {
+    var r = Math.floor(rand() * (j + 1));
+    var tmp = seq[j]; seq[j] = seq[r]; seq[r] = tmp;
+  }
+  return seq;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    SPEED_OF_SOUND_CM: SPEED_OF_SOUND_CM,
+    makeChirpPair: makeChirpPair,
+    correlateProfile: correlateProfile,
+    findAnchor: findAnchor,
+    profileDeltaAbs: profileDeltaAbs,
+    sumAbs: sumAbs,
+    downsampleProfile: downsampleProfile,
+    Biquad: Biquad,
+    VibProcessor: VibProcessor,
+    FrameGate: FrameGate,
+    makeLabelSequence: makeLabelSequence
+  };
+}
+
+/* ============================================================
+   Browser wiring (iOS Safari)
+   ============================================================ */
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var startBtn = $('startBtn'), bgBtn = $('bgBtn'), copyBtn = $('copyBtn'), dlBtn = $('dlBtn'), statusEl = $('status');
+  var recBtn = $('recBtn'), stopRecBtn = $('stopRecBtn'), skipBtn = $('skipBtn'), redoBtn = $('redoBtn');
+
+  var CHIRP_MS = 50, PERIOD_MS = 100, TX_GAIN = 0.9;
+  var MIN_BIN = 10, PROFILE_BINS = 290; // ~3.6cm .. ~107cm at 48kHz
+  var DS_MAXBINS = 60; // downsampled to 58 bins, same as the zone probes
+  var LABELS = ['あ', 'い', 'う', 'え', 'お', 'か', 'き', 'く', 'け', 'こ'];
+  var PER_LABEL = 8;
+  var TOTAL_TRIALS = LABELS.length * PER_LABEL; // 80
+  var MAX_REC_MS = 6000;
+  var FRIC_STEP_MS = 10, FRIC_HP_HZ = 2000, FRIC_LP_HZ = 8000;
+
+  var S = {
+    running: false, fs: 48000,
+    f0: 18000, f1: 22000,
+    chirp: null, chirpN: 0, periodN: 0, segLen: 0,
+    ctx: null, micStream: null, micSource: null, procNode: null, trackSettings: null, requestedConstraints: null,
+    ring: null, ringLen: 0, writeAbs: 0,
+    anchor: null, lastAnchorCheck: 0,
+    bg: null, noiseFloor: null,
+    state: 'idle', // settle -> bg -> noise -> ready
+    stateT0: 0, bgSum: null, bgN: 0,
+    noiseVals: [],
+    vib: null, vibMode: null, motionPermission: 'unknown', motionAvailable: false,
+    curEnergy: 0, curDelta: null,
+    micMaxAbs: 0, micClipN: 0, micN: 0,
+    gate: null, // FrameGate: only NEW segments become numbered frames
+    watchWriteAbs: 0, watchLastProgress: 0, stalled: false, stallCount: 0,
+    recovering: false, recoveryCount: 0, lastRecoveryAt: 0,
+    /* friction channel: band-passed mic signal, RMS envelope stream.
+       fricEnv[k] is the RMS of the k-th 10ms step since audio start;
+       values are appended continuously so a trial slices out its own
+       window by index. Raw audio is never stored. */
+    fricHP: null, fricLP1: null, fricLP2: null, fricStepN: 0, fricAcc: 0, fricCnt: 0, fricEnv: [],
+    /* IMU stream: raw DeviceMotion samples with performance.now()
+       timestamps; a trial slices out its window and re-bases t. */
+    imuStream: [],
+    profileMeta: null, // {binCount, startCm, stepCm}
+    trial: null, // {sequence, idx, trials: []}
+    rec: null, // {label, startPerf, ultra: [], seqs: [], fricStart, imuStart, endsAt}
+    startedAt: null
+  };
+
+  function setStatus(s) { statusEl.textContent = s; }
+  function binCm() { return SPEED_OF_SOUND_CM / (2 * S.fs); }
+  function samplesForCm(cm) { return cm * 2 * S.fs / SPEED_OF_SOUND_CM; }
+  function round5(x) { return Math.round(x * 100000) / 100000; }
+  function round3(x) { return (x === null || x === undefined || isNaN(x)) ? null : Math.round(x * 1000) / 1000; }
+
+  function resetTrials() {
+    S.trial = { sequence: makeLabelSequence(LABELS, PER_LABEL, Math.random), idx: 0, trials: [] };
+    S.rec = null;
+    $('trialLog').textContent = '';
+    $('lastTrialInfo').textContent = '';
+    refreshTrialUI();
+  }
+
+  /* ---------- audio ---------- */
+  function startTx() {
+    var periodBuf = S.ctx.createBuffer(1, S.periodN, S.fs);
+    var d = periodBuf.getChannelData(0);
+    for (var i = 0; i < S.chirpN; i++) d[i] = S.chirp.i[i];
+    var src = S.ctx.createBufferSource();
+    src.buffer = periodBuf; src.loop = true;
+    var g = S.ctx.createGain(); g.gain.value = TX_GAIN;
+    src.connect(g); g.connect(S.ctx.destination);
+    src.start();
+  }
+
+  function onAudioProcess(e) {
+    var input = e.inputBuffer.getChannelData(0);
+    var ring = S.ring, rl = S.ringLen;
+    for (var i = 0; i < input.length; i++) {
+      var v = input[i], a = v < 0 ? -v : v;
+      if (a > S.micMaxAbs) S.micMaxAbs = a;
+      if (a >= 0.999) S.micClipN++;
+      S.micN++;
+      ring[S.writeAbs % rl] = v;
+      S.writeAbs++;
+      /* Friction channel: run every sample through the band-pass so
+         the filter state is always settled, and fold the energy into
+         10ms RMS steps. Runs whether or not a trial is recording. */
+      if (S.fricHP) {
+        var y = S.fricLP2.process(S.fricLP1.process(S.fricHP.process(v)));
+        S.fricAcc += y * y;
+        S.fricCnt++;
+        if (S.fricCnt >= S.fricStepN) {
+          S.fricEnv.push(round5(Math.sqrt(S.fricAcc / S.fricCnt)));
+          S.fricAcc = 0; S.fricCnt = 0;
+        }
+      }
+    }
+  }
+
+  function copySegment(segStartAbs) {
+    var seg = new Float32Array(S.segLen);
+    var ring = S.ring, rl = S.ringLen;
+    for (var i = 0; i < S.segLen; i++) seg[i] = ring[(segStartAbs + i) % rl];
+    return seg;
+  }
+
+  function latestSegmentInfo() {
+    if (S.writeAbs < S.segLen) return null;
+    var k = Math.floor((S.writeAbs - S.segLen) / S.periodN);
+    var startAbs = k * S.periodN;
+    return { seg: copySegment(startAbs), startAbs: startAbs };
+  }
+
+  function resumeAudioIfNeeded() {
+    try { if (S.ctx && S.ctx.state !== 'running') S.ctx.resume(); } catch (e) {}
+  }
+
+  /* Re-acquire the microphone stream and reconnect it to the existing
+     ScriptProcessor chain (ring buffer, frame gate and write position
+     all carry on, so recordings simply miss the stalled interval and
+     are later judged by their frame count). The direct-path anchor
+     is reset because a fresh stream may have a different latency. */
+  function attemptStreamRecovery() {
+    if (S.recovering || !S.ctx || !navigator.mediaDevices) return;
+    S.recovering = true;
+    S.recoveryCount++;
+    S.lastRecoveryAt = performance.now();
+    resumeAudioIfNeeded();
+    navigator.mediaDevices.getUserMedia({ audio: S.requestedConstraints, video: false })
+      .then(function (stream) {
+        if (S.micStream) {
+          try {
+            var old = S.micStream.getTracks();
+            for (var i = 0; i < old.length; i++) old[i].stop();
+          } catch (e) {}
+        }
+        S.micStream = stream;
+        var track = stream.getAudioTracks()[0];
+        if (track && track.getSettings) S.trackSettings = track.getSettings();
+        var src = S.ctx.createMediaStreamSource(stream);
+        if (S.micSource) { try { S.micSource.disconnect(); } catch (e) {} }
+        S.micSource = src;
+        src.connect(S.procNode);
+        S.anchor = null;
+        S.recovering = false;
+      }).catch(function () { S.recovering = false; });
+  }
+
+  function processTick() {
+    if (!S.running) return;
+    var now = performance.now();
+
+    /* Stall watchdog: if the mic write position stops advancing, the
+       audio input has stalled (on iOS the audio session can be
+       reconfigured under the page - in earlier probes speechSynthesis
+       did this on every prompt and silently froze captures). Warn on
+       screen and auto-recover: resume the context AND re-acquire the
+       microphone stream. This page never uses speech output, but the
+       watchdog stays as a safety net for any other stall. */
+    if (S.writeAbs !== S.watchWriteAbs) {
+      S.watchWriteAbs = S.writeAbs;
+      S.watchLastProgress = now;
+      if (S.stalled) { S.stalled = false; $('audioWarn').textContent = ''; }
+    } else if (now - S.watchLastProgress > 1500) {
+      if (!S.stalled) { S.stalled = true; S.stallCount++; }
+      if (!S.recovering && now - S.lastRecoveryAt > 3000) attemptStreamRecovery();
+      $('audioWarn').textContent = '警告：音声入力が止まったため自動復帰を試みています…（復帰しない場合、その試行のフレーム数は少なくなります）';
+    }
+
+    var info = latestSegmentInfo();
+    if (info) {
+      var seq = S.gate.offer(info.startAbs);
+      if (seq > 0) processFrame(info.seg, seq, now);
+    }
+
+    if (S.rec) {
+      var remain = Math.max(0, S.rec.endsAt - now);
+      setStatus('記録中…「' + S.rec.label + '」残り ' + (remain / 1000).toFixed(1) +
+        '秒（超音波 ' + S.rec.ultra.length + ' フレーム）');
+      if (remain <= 0) finishRecording(true);
+    }
+  }
+
+  /* One NEW frame (a segment never processed before). Recordings only
+     ever accumulate frames handed out by the gate, each exactly once. */
+  function processFrame(seg, seq, now) {
+    if (S.anchor === null) {
+      S.anchor = findAnchor(seg, 0, S.chirp.i, S.chirp.q, S.periodN);
+      S.lastAnchorCheck = now;
+    } else if (now - S.lastAnchorCheck > 3000) {
+      // track slow drift of the direct-path peak in a small window
+      var from = Math.max(0, S.anchor - 30);
+      var win = correlateProfile(seg, 0, S.chirp.i, S.chirp.q, from, 61, 1);
+      var bi = 0; for (var i = 1; i < win.length; i++) if (win[i] > win[bi]) bi = i;
+      if (Math.abs(from + bi - S.anchor) >= 2) S.anchor = from + bi;
+      S.lastAnchorCheck = now;
+    }
+
+    var prof = correlateProfile(seg, 0, S.chirp.i, S.chirp.q, S.anchor + MIN_BIN, PROFILE_BINS, 1);
+
+    if (S.state === 'bg') {
+      if (!S.bgSum) { S.bgSum = new Float32Array(PROFILE_BINS); S.bgN = 0; }
+      for (var j = 0; j < PROFILE_BINS; j++) S.bgSum[j] += prof[j];
+      S.bgN++;
+      setStatus('背景取得中… そのまま手を離してください (' + S.bgN + '/12)');
+      if (S.bgN >= 12) {
+        S.bg = new Float32Array(PROFILE_BINS);
+        for (var k = 0; k < PROFILE_BINS; k++) S.bg[k] = S.bgSum[k] / S.bgN;
+        S.bgSum = null; S.noiseVals = [];
+        S.state = 'noise'; S.stateT0 = now;
+        setStatus('ノイズフロア計測中… そのまま手を離してください');
+      }
+      return;
+    }
+    if (!S.bg) return;
+
+    var delta = profileDeltaAbs(prof, S.bg);
+    var energy = sumAbs(delta);
+    S.curDelta = delta; S.curEnergy = energy;
+
+    if (S.state === 'noise') {
+      S.noiseVals.push(energy);
+      if (now - S.stateT0 >= 1000) {
+        var s = 0; for (var m = 0; m < S.noiseVals.length; m++) s += S.noiseVals[m];
+        S.noiseFloor = S.noiseVals.length ? s / S.noiseVals.length : 0;
+        S.state = 'ready';
+        setStatus('準備完了。「書き始める」を押して、表示された文字を机の上で指で書いてください');
+        copyBtn.disabled = false;
+        dlBtn.disabled = false;
+        refreshTrialUI();
+        updateJsonSummary();
+      }
+      return;
+    }
+
+    if (S.rec) {
+      var ds = downsampleProfile(delta, DS_MAXBINS);
+      if (!S.profileMeta) {
+        var bc = binCm();
+        S.profileMeta = {
+          binCount: ds.values.length,
+          startCm: Math.round(MIN_BIN * bc * 10) / 10,
+          stepCm: Math.round(ds.step * bc * 100) / 100
+        };
+      }
+      var arr = [];
+      for (var fi = 0; fi < ds.values.length; fi++) arr.push(round5(ds.values[fi]));
+      S.rec.ultra.push(arr);
+      S.rec.seqs.push(seq);
+    }
+  }
+
+  /* ---------- trial recording ---------- */
+  function currentLabel() {
+    if (!S.trial || S.trial.idx >= TOTAL_TRIALS) return null;
+    return S.trial.sequence[S.trial.idx];
+  }
+  function labelCounts() {
+    var counts = {};
+    for (var i = 0; i < LABELS.length; i++) counts[LABELS[i]] = 0;
+    if (S.trial) for (var j = 0; j < S.trial.trials.length; j++) counts[S.trial.trials[j].label]++;
+    return counts;
+  }
+  function refreshTrialUI() {
+    var t = S.trial;
+    var recorded = t ? t.trials.length : 0;
+    $('progress').textContent = '記録 ' + recorded + ' / ' + TOTAL_TRIALS +
+      (t ? '（提示 ' + Math.min(t.idx + (currentLabel() ? 1 : 0), TOTAL_TRIALS) + ' 件目）' : '');
+    var counts = labelCounts(), parts = [];
+    for (var i = 0; i < LABELS.length; i++) parts.push(LABELS[i] + ' ' + counts[LABELS[i]] + '/' + PER_LABEL);
+    $('labelCounts').textContent = parts.join('　');
+    var label = currentLabel();
+    $('targetChar').textContent = label ? label : (t && t.idx >= TOTAL_TRIALS ? '終了' : '−');
+    var ready = S.state === 'ready';
+    recBtn.disabled = !(ready && !S.rec && label);
+    stopRecBtn.disabled = !S.rec;
+    skipBtn.disabled = !(ready && !S.rec && label);
+    redoBtn.disabled = !(ready && !S.rec && t && t.trials.length > 0);
+  }
+  function startRecording() {
+    var label = currentLabel();
+    if (S.state !== 'ready' || S.rec || !label) return;
+    resumeAudioIfNeeded();
+    var now = performance.now();
+    S.rec = {
+      label: label,
+      startPerf: now,
+      endsAt: now + MAX_REC_MS,
+      ultra: [],
+      seqs: [],
+      fricStart: S.fricEnv.length,
+      imuStart: S.imuStream.length
+    };
+    refreshTrialUI();
+    setStatus('記録中…「' + label + '」を机の上で指で書いてください');
+  }
+  function finishRecording(autoEnded) {
+    var rec = S.rec; if (!rec) return;
+    S.rec = null;
+    var now = performance.now();
+    var durationMs = Math.round(now - rec.startPerf);
+    /* Friction envelope: the 10ms steps that completed during the
+       recording window (indices are absolute since audio start). */
+    var fric = S.fricEnv.slice(rec.fricStart);
+    /* IMU: samples inside the window, t re-based to recording start. */
+    var imu = [];
+    for (var i = rec.imuStart; i < S.imuStream.length; i++) {
+      var m = S.imuStream[i];
+      imu.push({
+        t: Math.round(m.t - rec.startPerf),
+        ax: round3(m.ax), ay: round3(m.ay), az: round3(m.az),
+        rx: round3(m.rx), ry: round3(m.ry), rz: round3(m.rz)
+      });
+    }
+    var trial = {
+      n: S.trial.trials.length + 1,
+      label: rec.label,
+      durationMs: durationMs,
+      autoEnded: !!autoEnded,
+      ultraFrames: rec.ultra,
+      frameSeqs: rec.seqs,
+      ultraFrameCount: rec.ultra.length,
+      frictionEnv: fric,
+      frictionCount: fric.length,
+      imu: imu,
+      imuCount: imu.length
+    };
+    S.trial.trials.push(trial);
+    S.trial.idx++;
+    $('lastTrialInfo').textContent = '「' + trial.label + '」を記録しました：超音波 ' + trial.ultraFrameCount +
+      ' フレーム／摩擦 ' + trial.frictionCount + ' 点／IMU ' + trial.imuCount + ' 点／' + (durationMs / 1000).toFixed(1) + '秒' +
+      (trial.ultraFrameCount === 0 ? '　※超音波フレームが0です。記録に失敗している可能性があります' : '');
+    var log = $('trialLog');
+    log.textContent += '#' + trial.n + ' 「' + trial.label + '」 超音波' + trial.ultraFrameCount +
+      ' / 摩擦' + trial.frictionCount + ' / IMU' + trial.imuCount + ' / ' + durationMs + 'ms\n';
+    log.scrollTop = log.scrollHeight;
+    if (S.trial.idx >= TOTAL_TRIALS) {
+      setStatus('全 ' + TOTAL_TRIALS + ' 試行が終わりました。「結果JSONをダウンロード」で保存してください');
+    } else {
+      setStatus('記録しました。次の文字「' + currentLabel() + '」の準備ができたら「書き始める」を押してください');
+    }
+    refreshTrialUI();
+    updateJsonSummary();
+  }
+  function skipTrial() {
+    if (S.state !== 'ready' || S.rec || !currentLabel()) return;
+    S.trial.idx++;
+    $('lastTrialInfo').textContent = 'スキップしました（記録なし）';
+    if (S.trial.idx >= TOTAL_TRIALS) setStatus('全試行が終わりました');
+    refreshTrialUI();
+    updateJsonSummary();
+  }
+  function redoTrial() {
+    if (S.state !== 'ready' || S.rec || !S.trial || !S.trial.trials.length) return;
+    var removed = S.trial.trials.pop();
+    S.trial.idx--;
+    $('lastTrialInfo').textContent = '直前の試行（「' + removed.label + '」）を取り消しました。もう一度書いてください';
+    var log = $('trialLog');
+    log.textContent += '（#' + removed.n + ' 「' + removed.label + '」を取り消し）\n';
+    log.scrollTop = log.scrollHeight;
+    setStatus('「' + currentLabel() + '」をやり直します');
+    refreshTrialUI();
+    updateJsonSummary();
+  }
+  recBtn.addEventListener('click', startRecording);
+  stopRecBtn.addEventListener('click', function () { finishRecording(false); });
+  skipBtn.addEventListener('click', skipTrial);
+  redoBtn.addEventListener('click', redoTrial);
+
+  /* ---------- JSON ---------- */
+  function buildJson() {
+    return {
+      app: 'sonic-write',
+      version: 'write-probe-1',
+      createdAt: new Date().toISOString(),
+      environment: {
+        userAgent: navigator.userAgent,
+        sampleRate: S.fs,
+        chirp: { f0: S.f0, f1: S.f1, chirpMs: CHIRP_MS, periodMs: PERIOD_MS, txGain: TX_GAIN },
+        micInput: {
+          maxAbs: S.micMaxAbs,
+          clipRate: S.micN ? S.micClipN / S.micN : 0,
+          clipThreshold: 0.999,
+          samples: S.micN
+        },
+        audioRequested: S.requestedConstraints,
+        audioTrackSettings: S.trackSettings,
+        motion: {
+          available: S.motionAvailable,
+          permission: S.motionPermission,
+          measuredIntervalMs: S.vib ? S.vib.meanIntervalMs() : null
+        }
+      },
+      anchorLagSamples: S.anchor,
+      binCm: binCm(),
+      diagnostics: {
+        frameSeq: S.gate ? S.gate.seq : 0,
+        audioStallCount: S.stallCount,
+        streamReacquireCount: S.recoveryCount
+      },
+      placement: 'flat',
+      noiseFloor: S.noiseFloor,
+      profile: S.profileMeta ? {
+        binCount: S.profileMeta.binCount,
+        startCm: S.profileMeta.startCm,
+        stepCm: S.profileMeta.stepCm,
+        note: 'ultraFrames are per-frame background-delta profiles (abs), downsampled to 58 bins, one frame per 100ms chirp period'
+      } : null,
+      friction: {
+        stepMs: FRIC_STEP_MS,
+        bandHz: [FRIC_HP_HZ, FRIC_LP_HZ],
+        note: 'RMS envelope of the mic signal band-passed to 2kHz-8kHz (high-pass 2kHz, two cascaded low-pass sections at 8kHz) so the 18-22kHz chirp band is excluded; raw audio is not stored'
+      },
+      imuNote: 'imu samples are DeviceMotion events inside the recording window; t is ms since recording start; a* are acceleration (or accelerationIncludingGravity when acceleration is unavailable) in m/s^2, r* are rotationRate in deg/s',
+      labels: LABELS,
+      perLabel: PER_LABEL,
+      totalPlanned: TOTAL_TRIALS,
+      presentedCount: S.trial ? S.trial.idx : 0,
+      recordedCount: S.trial ? S.trial.trials.length : 0,
+      trials: S.trial ? S.trial.trials : []
+    };
+  }
+  /* The full JSON can reach several MB over 80 trials, so the <pre>
+     only shows a summary; the full document is built on demand when
+     copying or downloading. */
+  function updateJsonSummary() {
+    $('jsonOut').textContent = JSON.stringify({
+      app: 'sonic-write', version: 'write-probe-1',
+      recordedCount: S.trial ? S.trial.trials.length : 0,
+      totalPlanned: TOTAL_TRIALS,
+      note: '全文は「結果JSONをコピー」または「結果JSONをダウンロード」で取得してください'
+    }, null, 2);
+  }
+  copyBtn.addEventListener('click', function () {
+    var text = JSON.stringify(buildJson(), null, 2);
+    function done() { setStatus('結果JSONをコピーしました'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  });
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+  dlBtn.addEventListener('click', function () {
+    var text = JSON.stringify(buildJson(), null, 2);
+    var blob = new Blob([text], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'sonic-write-result.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(url); document.body.removeChild(a); }, 500);
+    setStatus('結果JSONをダウンロードしました');
+  });
+
+  /* ---------- drawing ---------- */
+  function drawProfile() {
+    var cv = $('profileCanvas'), ctx = cv.getContext('2d');
+    var W = cv.width, H = cv.height;
+    ctx.fillStyle = '#111'; ctx.fillRect(0, 0, W, H);
+    if (!S.curDelta) return;
+    var delta = S.curDelta, max = 0.02, i;
+    for (i = 0; i < delta.length; i++) if (delta[i] > max) max = delta[i];
+    var bw = W / delta.length;
+    ctx.fillStyle = '#4ade80';
+    for (i = 0; i < delta.length; i++) {
+      var h = (delta[i] / max) * (H - 22);
+      ctx.fillRect(i * bw, H - 18 - h, Math.max(1, bw - 0.5), h);
+    }
+    ctx.fillStyle = '#aaa'; ctx.font = '20px sans-serif';
+    var ticks = [0, 25, 50, 75, 100];
+    for (i = 0; i < ticks.length; i++) {
+      var x = ((samplesForCm(ticks[i]) - MIN_BIN) / PROFILE_BINS) * W;
+      if (x < 0 || x > W - 30) continue;
+      ctx.fillText(ticks[i] + (ticks[i] === 100 ? 'cm' : ''), x, H - 2);
+    }
+  }
+  function drawLoop() {
+    drawProfile();
+    $('roUltra').textContent = S.curEnergy ? S.curEnergy.toFixed(4) : '-';
+    $('roNoise').textContent = (S.noiseFloor === null) ? '-' : S.noiseFloor.toFixed(4);
+    $('roMicMax').textContent = S.micN ? S.micMaxAbs.toFixed(3) : '-';
+    $('roMicClip').textContent = S.micN ? (100 * S.micClipN / S.micN).toFixed(3) + '%' : '-';
+    if (S.vib) {
+      $('roVib').textContent = S.vib.current.toFixed(3);
+      var iv = S.vib.meanIntervalMs();
+      $('roVibInt').textContent = iv ? iv.toFixed(1) : '-';
+    }
+    if (S.running) requestAnimationFrame(drawLoop);
+  }
+
+  /* ---------- motion ---------- */
+  function onMotion(e) {
+    var a = e.acceleration, g = e.accelerationIncludingGravity;
+    var src = null, mode = null;
+    if (a && a.x !== null && a.y !== null && a.z !== null) { src = a; mode = 'accel'; }
+    else if (g && g.x !== null) { src = g; mode = 'gravity'; }
+    if (!src) return;
+    S.motionAvailable = true;
+    if (!S.vib || S.vibMode !== mode) { S.vib = new VibProcessor(mode); S.vibMode = mode; }
+    S.vib.process(src.x || 0, src.y || 0, src.z || 0, performance.now());
+    var r = e.rotationRate;
+    S.imuStream.push({
+      t: performance.now(),
+      ax: src.x, ay: src.y, az: src.z,
+      rx: r ? r.alpha : null, ry: r ? r.beta : null, rz: r ? r.gamma : null
+    });
+  }
+
+  /* ---------- start ---------- */
+  function start() {
+    startBtn.disabled = true;
+    setStatus('許可を待っています…');
+    var motionPromise = Promise.resolve();
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      motionPromise = DeviceMotionEvent.requestPermission().then(function (r) {
+        S.motionPermission = r;
+      }).catch(function (err) { S.motionPermission = 'error: ' + err.message; });
+    } else {
+      S.motionPermission = 'not-required';
+    }
+    window.addEventListener('devicemotion', onMotion);
+
+    motionPromise.then(function () {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      S.ctx = new AC();
+      S.fs = S.ctx.sampleRate;
+      S.f1 = Math.min(22000, S.fs * 0.46);
+      S.f0 = Math.min(18000, S.fs * 0.40);
+      S.chirp = makeChirpPair(S.fs, S.f0, S.f1, CHIRP_MS / 1000);
+      S.chirpN = S.chirp.i.length;
+      S.periodN = Math.round(S.fs * PERIOD_MS / 1000);
+      S.segLen = S.periodN + S.chirpN + 320;
+      S.ringLen = S.fs * 4;
+      S.ring = new Float32Array(S.ringLen);
+      $('roFs').textContent = S.fs;
+      /* Friction channel filters (created once the sample rate is
+         known; onAudioProcess runs them on every sample). */
+      S.fricHP = new Biquad('highpass', S.fs, FRIC_HP_HZ, 0.7071);
+      S.fricLP1 = new Biquad('lowpass', S.fs, FRIC_LP_HZ, 0.7071);
+      S.fricLP2 = new Biquad('lowpass', S.fs, FRIC_LP_HZ, 0.7071);
+      S.fricStepN = Math.max(1, Math.round(S.fs * FRIC_STEP_MS / 1000));
+
+      S.requestedConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+      return navigator.mediaDevices.getUserMedia({ audio: S.requestedConstraints, video: false });
+    }).then(function (stream) {
+      S.micStream = stream;
+      var track = stream.getAudioTracks()[0];
+      if (track && track.getSettings) {
+        S.trackSettings = track.getSettings();
+        var ts = S.trackSettings;
+        $('roConstraints').textContent =
+          'echoCancellation=' + ts.echoCancellation +
+          ', noiseSuppression=' + ts.noiseSuppression +
+          ', autoGainControl=' + ts.autoGainControl +
+          (ts.sampleRate ? ', trackSampleRate=' + ts.sampleRate : '');
+      }
+      var mic = S.ctx.createMediaStreamSource(stream);
+      var proc = S.ctx.createScriptProcessor(4096, 1, 1);
+      proc.onaudioprocess = onAudioProcess;
+      S.micSource = mic; S.procNode = proc;
+      var mute = S.ctx.createGain(); mute.gain.value = 0;
+      mic.connect(proc); proc.connect(mute); mute.connect(S.ctx.destination);
+      if (S.ctx.state === 'suspended') S.ctx.resume();
+      startTx();
+      S.gate = new FrameGate();
+      S.watchWriteAbs = S.writeAbs;
+      S.watchLastProgress = performance.now();
+      S.stalled = false; S.stallCount = 0;
+      $('audioWarn').textContent = '';
+      S.running = true;
+      S.startedAt = new Date();
+      S.state = 'settle'; S.stateT0 = performance.now();
+      setStatus('開始しました。手をスマホから離してください（背景取得の準備中）');
+      bgBtn.disabled = false;
+      setInterval(function () {
+        if (S.state === 'settle' && performance.now() - S.stateT0 > 600) {
+          S.state = 'bg'; S.bgSum = null;
+        }
+        processTick();
+      }, 70);
+      requestAnimationFrame(drawLoop);
+      updateJsonSummary();
+    }).catch(function (err) {
+      setStatus('開始に失敗しました: ' + err.name + ' ' + err.message + '（https で開いているか、マイク許可を確認してください）');
+      startBtn.disabled = false;
+    });
+  }
+
+  startBtn.addEventListener('click', start);
+  bgBtn.addEventListener('click', function () {
+    if (!S.running) return;
+    S.bg = null; S.noiseFloor = null; S.rec = null;
+    S.gate = new FrameGate();
+    resetTrials();
+    S.state = 'settle'; S.stateT0 = performance.now();
+    copyBtn.disabled = true;
+    dlBtn.disabled = true;
+    setStatus('背景を取り直します（試行記録もリセットされました）。手をスマホから離してください');
+    updateJsonSummary();
+  });
+  resetTrials();
+  updateJsonSummary();
+})();
+}
+</script>
+</body>
+</html>
